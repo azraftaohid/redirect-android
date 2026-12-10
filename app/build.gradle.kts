@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
+  namespace = "me.azraftaohid.redirect"
   compileSdk { version = release(37) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.redirect.v7k2m"
+    applicationId = "me.azraftaohid.redirect"
     minSdk = 28
     targetSdk = 36
     versionCode = 1
