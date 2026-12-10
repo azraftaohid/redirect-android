@@ -17,17 +17,18 @@ It is online-only and English-only. Excluded: Hilt/Koin/KSP, Room/DataStore, Tin
 ## 2. Build Gates & Host Rules
 
 These are the operative gate definitions. Other docs refer to them by tier name.
-They derive from the blueprint's §7.0. Where the wording differs, follow this file.
+Blueprint §7.0 holds the same commands. If the two ever differ, follow this file and fix §7.0.
 
 | Tier | Command | When | Warm | Cold |
 | :--- | :--- | :--- | :--- | :--- |
 | **Fast loop** | `./gradlew :app:spotlessApply` first, then **one** of `./gradlew :app:compileDebugUnitTestKotlin` (compile check) or `./gradlew :app:testDebugUnitTest --tests '<fqcn>'` (compiles itself) | While iterating | ~4–15s each | — |
 | **Commit gate** | `./gradlew --continue :app:spotlessCheck :app:lintDebug :app:testDebugUnitTest :app:assembleDebug` | Before **every** commit | ~67s after a main-source edit; ~4s no-op | — |
-| **Full gate** | `./gradlew --continue :app:spotlessCheck :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease` | End of every MIGRATION step, **and** any commit touching a trigger below | ~3m12s | ~6m45s |
+| **Full gate** | `./gradlew --continue :app:spotlessCheck :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:compileDebugAndroidTestKotlin :app:assembleRelease` | End of every MIGRATION step, **and** any commit touching a trigger below | ~3m12s* | ~6m45s* |
 | **Clean check** | `D=$(mktemp -d) && git clone ~/project/redirect-android "$D/r" && cd "$D/r"`; run the exact Full gate command plus `--no-build-cache` and nothing else; then `./gradlew clean`, `cd ~/project/redirect-android`, `rm -rf "$D"` | End of every MIGRATION step | — | ≈ cold full gate |
 
 Full-gate triggers: build scripts, `gradle.properties`, `gradle/libs.versions.toml`, dependencies, `AndroidManifest.xml`,
-`proguard-rules.pro`, anything under `res/`, `@Serializable` nav routes, reflection.
+`proguard-rules.pro`, anything under `res/` or `app/src/androidTest/`, `@Serializable` nav routes, reflection.
+\* Measured before `:app:compileDebugAndroidTestKotlin` was added (owner-approved: it is the only gate that compiles `androidTest`).
 
 Known heavy tasks: `minifyReleaseWithR8` 180–206s, `lintAnalyzeDebug` 60–110s warm / ~250s cold, `testDebugUnitTest` 20–35s.
 A run far outside these ranges is a regression to investigate. Do not accept it as normal.

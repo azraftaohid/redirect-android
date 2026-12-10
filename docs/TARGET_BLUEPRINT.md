@@ -357,10 +357,10 @@ The previous single command ran R8 on every push. R8 alone is 180–206s, so the
 
 | Tier | Command | When | Measured (4-core aarch64, ±20%) |
 | :--- | :--- | :--- | :--- |
-| **Fast loop** | `./gradlew :app:spotlessApply :app:compileDebugUnitTestKotlin`, then `./gradlew :app:testDebugUnitTest --tests '<fqcn>'` | While iterating | ~4–15s each when warm |
+| **Fast loop** | `./gradlew :app:spotlessApply` first (never in the same invocation as compile, lint, or test tasks: nothing orders it first, and the configuration cache runs same-project tasks in parallel), then **one** of `./gradlew :app:compileDebugUnitTestKotlin` or `./gradlew :app:testDebugUnitTest --tests '<fqcn>'` | While iterating | ~4–15s each when warm |
 | **Commit gate** | `./gradlew --continue :app:spotlessCheck :app:lintDebug :app:testDebugUnitTest :app:assembleDebug` | Before **every** commit | **~67s** warm after a main-source edit; ~4s no-op. `lintAnalyzeDebug` is 62s of it |
-| **Full gate** | the commit gate + `:app:assembleRelease` | At the end of every §10 step, **and** for any commit that touches build scripts, `gradle.properties`, the version catalog, dependencies, the manifest, `proguard-rules.pro`, resources, `@Serializable` nav routes, or reflection | **~3m12s** warm; **~6m45s** cold with no cache |
-| **Clean check** | the full gate in a fresh `git clone` (scratch dir) with `--no-build-cache` and no other flags; then `./gradlew clean` in the clone and delete it | At the end of every §10 step | ≈ cold full gate |
+| **Full gate** | `./gradlew --continue :app:spotlessCheck :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:compileDebugAndroidTestKotlin :app:assembleRelease` | At the end of every §10 step, **and** for any commit that touches build scripts, `gradle.properties`, the version catalog, dependencies, the manifest, `proguard-rules.pro`, resources, `app/src/androidTest/`, `@Serializable` nav routes, or reflection | **~3m12s** warm; **~6m45s** cold with no cache (measured before `compileDebugAndroidTestKotlin` was added; it is the only gate task that compiles `androidTest`) |
+| **Clean check** | `git clone` the **local** repo path (not `origin`) into a fresh scratch dir; run the exact full gate command (keeping its `--continue`) plus `--no-build-cache` and no other flags; then `./gradlew clean` in the clone and delete it | At the end of every §10 step | ≈ cold full gate |
 
 Rules for all tiers:
 - **No separate compile step before a gate.** Every gate compiles.

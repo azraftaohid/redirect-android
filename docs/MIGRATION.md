@@ -7,8 +7,6 @@ This checklist turns [TARGET_BLUEPRINT.md](TARGET_BLUEPRINT.md) §10 into commit
 They are not restated here.
 - Every commit passes the Commit gate. A commit that touches a Full-gate trigger passes the Full gate.
 - Every step ends with the Full gate **and** the Clean check, both green, before the next step starts.
-- **androidTest:** no gate compiles `app/src/androidTest`. Steps 1, 2, 3, and 5 change those sources or their dependencies,
-  so before each of those steps' exit gate, also run the `:app:compileDebugAndroidTestKotlin` task and confirm it passes.
 
 **Temporary gate deltas (the only allowed ones):**
 
@@ -70,7 +68,7 @@ rename. Touching a listed file to keep the build green is in scope. Refactoring 
   - Robolectric 4.16.1 fails on aarch64;
   - `assembleRelease` needs `my-upload-key.jks`.
 
-**Exit gate:** Full gate + Clean check, with the Step 1 delta. Also compile the androidTest sources.
+**Exit gate:** Full gate + Clean check, with the Step 1 delta.
 - `testDebugUnitTest` passes 24/24 on aarch64.
 - `assembleRelease` produces `app-release-unsigned.apk` without a keystore.
 - No Gradle deprecation output.
@@ -99,7 +97,7 @@ rename. Touching a listed file to keep the build green is in scope. Refactoring 
   - [ ] `standard:no-wildcard-imports` in `ExampleInstrumentedTest.kt`.
 - [ ] Commit formatting only, with no behavior or package changes.
 
-**Exit gate:** Full gate + Clean check, with the Step 2 delta. `spotlessCheck` is green. Also compile the androidTest sources.
+**Exit gate:** Full gate + Clean check, with the Step 2 delta. `spotlessCheck` is green.
 
 ---
 
@@ -125,7 +123,7 @@ rename. Touching a listed file to keep the build green is in scope. Refactoring 
 - [ ] Delete `metadata.json`, `.env.example`, and the AI Studio repomix XML.
 - [ ] Add the §7.2 `lint { }` block verbatim. It must pass with no baseline file.
 
-**Exit gate:** Full gate + Clean check, with no delta from here on. Also compile the androidTest sources.
+**Exit gate:** Full gate + Clean check, with no delta from here on.
 The `--no-build-cache` clean check is mandatory here because of the renames and deletes.
 
 ---
@@ -234,7 +232,7 @@ The `--no-build-cache` clean check is mandatory here because of the renames and 
   - [ ] `KeystoreCredentialStoreTest` (`androidTest`).
 - [ ] `ArchitectureTest`: no new rule is expected. Every rule enabled in Step 4 stays green.
 
-**Exit gate:** Full gate + Clean check. Also compile the androidTest sources.
+**Exit gate:** Full gate + Clean check.
 No `security-crypto`, Tink, or `-dontwarn` remains, and R8 passes with an empty `proguard-rules.pro`.
 
 ---
