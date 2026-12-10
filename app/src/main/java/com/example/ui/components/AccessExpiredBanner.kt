@@ -24,11 +24,7 @@ import com.example.R
 import com.example.ui.theme.LocalSemanticColors
 
 @Composable
-fun AccessExpiredBanner(
-  onReconnect: () -> Unit,
-  onDismiss: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
+fun AccessExpiredBanner(onReconnect: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
   val semantic = LocalSemanticColors.current
   Surface(
     modifier = modifier
@@ -80,11 +76,7 @@ fun AccessExpiredBanner(
 }
 
 @Composable
-fun KvGraceWarningBanner(
-  message: String,
-  onDismiss: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
+fun KvGraceWarningBanner(message: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
   val semantic = LocalSemanticColors.current
   Surface(
     modifier = modifier

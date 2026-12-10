@@ -99,12 +99,10 @@ object ValidationUtils {
     return null
   }
 
-  fun extractHostname(url: String): String? {
-    return try {
-      URI(url.trim()).host?.lowercase()?.trimEnd('.')
-    } catch (_: Exception) {
-      null
-    }
+  fun extractHostname(url: String): String? = try {
+    URI(url.trim()).host?.lowercase()?.trimEnd('.')
+  } catch (_: Exception) {
+    null
   }
 
   fun validateSlug(rawSlug: String): String? {
@@ -132,17 +130,13 @@ object ValidationUtils {
     }
   }
 
-  fun normalizeTag(raw: String): String {
-    return raw.trim().removePrefix("#").trim().lowercase()
-  }
+  fun normalizeTag(raw: String): String = raw.trim().removePrefix("#").trim().lowercase()
 
-  fun normalizeTags(tags: List<String>): List<String> {
-    return tags
-      .map(::normalizeTag)
-      .filter { it.isNotEmpty() && it.length <= MAX_TAG_LENGTH }
-      .distinct()
-      .take(MAX_TAGS)
-  }
+  fun normalizeTags(tags: List<String>): List<String> = tags
+    .map(::normalizeTag)
+    .filter { it.isNotEmpty() && it.length <= MAX_TAG_LENGTH }
+    .distinct()
+    .take(MAX_TAGS)
 
   fun buildShortUrl(serverBaseUrl: String, slug: String): String {
     val base = normalizeServerBaseUrl(serverBaseUrl)

@@ -89,13 +89,13 @@ private enum class LinkFormFocusField {
 @Composable
 fun LinkFormSheet(
   existingLink: LinkRecord?,
-  initialTargetUrl: String = "",
   serverBaseUrl: String,
   isSubmitting: Boolean,
   serverError: String?,
   onDismiss: () -> Unit,
   onCreate: (CreateLinkRequest) -> Unit,
   onPatch: (id: String, patch: LinkPatch) -> Unit,
+  initialTargetUrl: String = "",
 ) {
   val isEdit = existingLink != null
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)

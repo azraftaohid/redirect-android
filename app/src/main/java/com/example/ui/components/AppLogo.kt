@@ -22,10 +22,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 
 @Composable
-fun AppLogoMark(
-  modifier: Modifier = Modifier,
-  size: Dp = 36.dp,
-) {
+fun AppLogoMark(modifier: Modifier = Modifier, size: Dp = 36.dp) {
   val containerColor = MaterialTheme.colorScheme.primary
   val glyphColor = MaterialTheme.colorScheme.onPrimary
 
@@ -66,10 +63,7 @@ fun AppLogoMark(
 }
 
 @Composable
-fun AppBrandHeader(
-  modifier: Modifier = Modifier,
-  subtitle: String? = null,
-) {
+fun AppBrandHeader(modifier: Modifier = Modifier, subtitle: String? = null) {
   Row(
     modifier = modifier,
     verticalAlignment = Alignment.CenterVertically,

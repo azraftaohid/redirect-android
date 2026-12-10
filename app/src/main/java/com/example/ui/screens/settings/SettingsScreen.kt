@@ -488,65 +488,65 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             } else {
-            uiState.tokens.forEachIndexed { idx, tok ->
-              if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Column(
-                  modifier = Modifier.weight(1f),
-                  verticalArrangement = Arrangement.spacedBy(3.dp),
+              uiState.tokens.forEachIndexed { idx, tok ->
+                if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                   ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      Text(
+                        text = tok.name,
+                        style = MaterialTheme.typography.titleSmall,
+                      )
+                      if (tok.isInitial == true || tok.id == "initial") {
+                        StatusPill(
+                          label = "Initial",
+                          bg = semantic.warningBg,
+                          fg = semantic.warningText,
+                          border = semantic.warningBorder,
+                        )
+                      }
+                    }
                     Text(
-                      text = tok.name,
-                      style = MaterialTheme.typography.titleSmall,
+                      text = "${tok.preview} · Created ${DateUtils.formatLocalDate(tok.createdAt)}",
+                      style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (tok.isInitial == true || tok.id == "initial") {
-                      StatusPill(
-                        label = "Initial",
-                        bg = semantic.warningBg,
-                        fg = semantic.warningText,
-                        border = semantic.warningBorder,
+                    Text(
+                      text = tok.expiresAt?.let { "Expires ${DateUtils.formatLocalDateTime(it)}" }
+                        ?: "No expiration",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+
+                  if (tok.id != "initial" && tok.isInitial != true) {
+                    IconButton(
+                      onClick = { viewModel.requestRevoke(tok) },
+                      modifier = Modifier
+                        .size(48.dp)
+                        .testTag("revoke_token_${tok.id}"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = stringResource(R.string.settings_revoke),
+                        tint = semantic.dangerText,
                       )
                     }
-                  }
-                  Text(
-                    text = "${tok.preview} · Created ${DateUtils.formatLocalDate(tok.createdAt)}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                  Text(
-                    text = tok.expiresAt?.let { "Expires ${DateUtils.formatLocalDateTime(it)}" }
-                      ?: "No expiration",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-
-                if (tok.id != "initial" && tok.isInitial != true) {
-                  IconButton(
-                    onClick = { viewModel.requestRevoke(tok) },
-                    modifier = Modifier
-                      .size(48.dp)
-                      .testTag("revoke_token_${tok.id}"),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Filled.Delete,
-                      contentDescription = stringResource(R.string.settings_revoke),
-                      tint = semantic.dangerText,
-                    )
                   }
                 }
               }
             }
-          }
           }
         }
       }
@@ -672,7 +672,9 @@ fun SettingsScreen(
       onDismissRequest = { if (!uiState.isRotating) viewModel.cancelRotateInitial() },
       title = { Text("Rotate Initial Token?") },
       text = {
-        Text("This generates a new initial token, invalidates the previous initial token, and updates your saved session token automatically.")
+        Text(
+          "This generates a new initial token, invalidates the previous initial token, and updates your saved session token automatically.",
+        )
       },
       confirmButton = {
         Button(
@@ -737,7 +739,9 @@ fun SettingsScreen(
       onDismissRequest = { if (!uiState.isRevokingAll) viewModel.cancelRevokeAll() },
       title = { Text("Revoke All Custom Tokens?") },
       text = {
-        Text("This permanently revokes all custom API tokens stored in Cloudflare KV (up to 500 per call). The Initial Token and master API_KEY secret are unaffected.")
+        Text(
+          "This permanently revokes all custom API tokens stored in Cloudflare KV (up to 500 per call). The Initial Token and master API_KEY secret are unaffected.",
+        )
       },
       confirmButton = {
         Button(
@@ -768,7 +772,7 @@ fun SettingsScreen(
       state = uiState.importState,
       onDismiss = { viewModel.closeImportDialog() },
       onConflictModeChange = { viewModel.setImportConflictMode(it) },
-      onFileLoaded = { name, content -> viewModel.loadImportFile(name, content) },
+      onFileLoad = { name, content -> viewModel.loadImportFile(name, content) },
       onToggleCustomizeV1 = { viewModel.toggleCustomizeV1Mapping() },
       onSelectJsonArrayPath = { viewModel.selectJsonArrayPath(it) },
       onCsvOptionsChange = { delim, hasHeader -> viewModel.updateCsvOptions(delim, hasHeader) },
@@ -777,7 +781,7 @@ fun SettingsScreen(
       onConstantChange = { field, constant -> viewModel.updateConstantValue(field, constant) },
       onStartImport = { viewModel.startImport() },
       onCancelImport = { viewModel.cancelImport() },
-      onRetryFailed = { viewModel.retryFailedImport() },
+      onRetryFailedRows = { viewModel.retryFailedImport() },
       onParsingStateChange = { viewModel.setParsingImportFile(it) },
     )
   }
@@ -836,11 +840,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SessionDetailRow(
-  label: String,
-  value: String,
-  mono: Boolean = false,
-) {
+private fun SessionDetailRow(label: String, value: String, mono: Boolean = false) {
   Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
     Text(
       text = label,

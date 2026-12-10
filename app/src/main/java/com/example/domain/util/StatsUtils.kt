@@ -6,11 +6,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 object StatsUtils {
-  fun zeroFillDailySeries(
-    fromDay: String,
-    toDay: String,
-    daily: List<DailyClickPoint>,
-  ): List<DailyClickPoint> {
+  fun zeroFillDailySeries(fromDay: String, toDay: String, daily: List<DailyClickPoint>): List<DailyClickPoint> {
     val startMillis = DateUtils.parseUtcDay(fromDay) ?: return daily
     val endMillis = DateUtils.parseUtcDay(toDay) ?: return daily
     if (startMillis > endMillis) return daily

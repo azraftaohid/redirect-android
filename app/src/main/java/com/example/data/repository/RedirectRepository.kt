@@ -40,10 +40,7 @@ data class SessionState(
   val authError: String? = null,
 )
 
-class RedirectRepository(
-  private val prefs: SecurePreferences,
-  private val api: RedirectApiClient,
-) {
+class RedirectRepository(private val prefs: SecurePreferences, private val api: RedirectApiClient) {
   private val _session = MutableStateFlow(SessionState(config = prefs.loadConfig()))
   val session: StateFlow<SessionState> = _session.asStateFlow()
 
@@ -89,7 +86,7 @@ class RedirectRepository(
             isBootstrapping = false,
             isAuthenticated = true,
             kvPropagationWarning =
-              "Token was saved recently and may still be propagating across Cloudflare KV edge nodes (up to 60s).",
+            "Token was saved recently and may still be propagating across Cloudflare KV edge nodes (up to 60s).",
           )
         }
       } else {
@@ -179,11 +176,7 @@ class RedirectRepository(
     }
   }
 
-  suspend fun pingForInitialToken(
-    rawBaseUrl: String,
-    cfClientId: String,
-    cfClientSecret: String,
-  ): Result<Unit> {
+  suspend fun pingForInitialToken(rawBaseUrl: String, cfClientId: String, cfClientSecret: String): Result<Unit> {
     val normalizedUrl = ValidationUtils.normalizeServerBaseUrl(rawBaseUrl)
     val urlErr = ValidationUtils.validateServerBaseUrl(normalizedUrl)
     if (urlErr != null) return Result.failure(IllegalArgumentException(urlErr))
@@ -264,7 +257,7 @@ class RedirectRepository(
           _session.update {
             it.copy(
               kvPropagationWarning =
-                "Token was saved recently and may still be propagating across Cloudflare KV edge nodes (up to 60s).",
+              "Token was saved recently and may still be propagating across Cloudflare KV edge nodes (up to 60s).",
             )
           }
         } else {

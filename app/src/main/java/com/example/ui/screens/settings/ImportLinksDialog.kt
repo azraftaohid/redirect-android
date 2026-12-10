@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -88,7 +89,7 @@ fun ImportLinksDialog(
   state: ImportDialogState,
   onDismiss: () -> Unit,
   onConflictModeChange: (ImportConflictMode) -> Unit,
-  onFileLoaded: (fileName: String, content: String) -> Unit,
+  onFileLoad: (fileName: String, content: String) -> Unit,
   onToggleCustomizeV1: () -> Unit,
   onSelectJsonArrayPath: (String) -> Unit,
   onCsvOptionsChange: (CsvDelimiterOption, Boolean) -> Unit,
@@ -97,7 +98,7 @@ fun ImportLinksDialog(
   onConstantChange: (ImportTargetField, String) -> Unit,
   onStartImport: () -> Unit,
   onCancelImport: () -> Unit = {},
-  onRetryFailed: () -> Unit = {},
+  onRetryFailedRows: () -> Unit = {},
   onParsingStateChange: (Boolean) -> Unit = {},
 ) {
   val context = LocalContext.current
@@ -123,7 +124,7 @@ fun ImportLinksDialog(
           }.orEmpty()
           resolvedName to text
         }
-        onFileLoaded(name, content)
+        onFileLoad(name, content)
       }
     }
   }
@@ -279,7 +280,7 @@ fun ImportLinksDialog(
                   importError = state.importError,
                   isWideLayout = isTabletModal,
                   remainingRetryCount = state.remainingRetryItems.size,
-                  onRetryFailed = onRetryFailed,
+                  onRetryFailedRows = onRetryFailedRows,
                 )
               }
             } else if (useTwoPane && showMapping) {
@@ -308,7 +309,7 @@ fun ImportLinksDialog(
                   )
                   StatusAndErrorsBanners(
                     state = state,
-                    onRetryFailed = onRetryFailed,
+                    onRetryFailedRows = onRetryFailedRows,
                   )
                   ConflictResolutionCard(
                     state = state,
@@ -359,7 +360,7 @@ fun ImportLinksDialog(
                 )
                 StatusAndErrorsBanners(
                   state = state,
-                  onRetryFailed = onRetryFailed,
+                  onRetryFailedRows = onRetryFailedRows,
                 )
                 if (showMapping) {
                   ImportFieldMappingCard(
@@ -482,7 +483,9 @@ fun ImportLinksDialog(
                   }
                   Button(
                     onClick = onStartImport,
-                    enabled = state.readyLinkCount > 0 && !state.isImporting && !state.isParsingFile && state.parseError.isNullOrBlank(),
+                    enabled =
+                    state.readyLinkCount > 0 && !state.isImporting && !state.isParsingFile &&
+                      state.parseError.isNullOrBlank(),
                     modifier = Modifier
                       .height(48.dp)
                       .testTag("import_start_button"),
@@ -500,11 +503,7 @@ fun ImportLinksDialog(
 }
 
 @Composable
-private fun SourceFileCard(
-  state: ImportDialogState,
-  onPickFile: () -> Unit,
-  onToggleCustomizeV1: () -> Unit,
-) {
+private fun SourceFileCard(state: ImportDialogState, onPickFile: () -> Unit, onToggleCustomizeV1: () -> Unit) {
   val semantic = LocalSemanticColors.current
 
   Card(
@@ -711,8 +710,11 @@ private fun FormatOptionsCard(
                 val d = state.detectedCsvDelimiter
                 if (d != null) "Auto (${if (d == '\t') "\\t" else d})" else "Auto"
               }
+
               CsvDelimiterOption.COMMA -> ","
+
               CsvDelimiterOption.SEMICOLON -> ";"
+
               CsvDelimiterOption.TAB -> "\\t"
             }
             SegmentedButton(
@@ -771,10 +773,7 @@ private fun FormatOptionsCard(
 }
 
 @Composable
-private fun StatusAndErrorsBanners(
-  state: ImportDialogState,
-  onRetryFailed: () -> Unit,
-) {
+private fun ColumnScope.StatusAndErrorsBanners(state: ImportDialogState, onRetryFailedRows: () -> Unit) {
   val semantic = LocalSemanticColors.current
 
   if (!state.parseError.isNullOrBlank()) {
@@ -829,7 +828,7 @@ private fun StatusAndErrorsBanners(
         )
         if (state.canRetryFailedImport) {
           OutlinedButton(
-            onClick = onRetryFailed,
+            onClick = onRetryFailedRows,
             modifier = Modifier.testTag("import_retry_failed_button"),
           ) {
             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -844,10 +843,7 @@ private fun StatusAndErrorsBanners(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConflictResolutionCard(
-  state: ImportDialogState,
-  onConflictModeChange: (ImportConflictMode) -> Unit,
-) {
+private fun ConflictResolutionCard(state: ImportDialogState, onConflictModeChange: (ImportConflictMode) -> Unit) {
   Card(
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

@@ -33,11 +33,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-data class RevealedToken(
-  val title: String,
-  val token: String,
-  val preview: String,
-)
+data class RevealedToken(val title: String, val token: String, val preview: String)
 
 enum class ImportSourceFormat {
   NONE,
@@ -119,13 +115,14 @@ data class SettingsUiState(
   val importState: ImportDialogState = ImportDialogState(),
 )
 
-class SettingsViewModel(
-  private val repository: RedirectRepository,
-) : ViewModel() {
+class SettingsViewModel(private val repository: RedirectRepository) : ViewModel() {
   private val _uiState = MutableStateFlow(SettingsUiState())
   val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
-  private val jsonParser = Json { ignoreUnknownKeys = true; explicitNulls = false }
+  private val jsonParser = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+  }
   private var constantDebounceJob: Job? = null
   private var activeImportJob: Job? = null
 
@@ -583,8 +580,8 @@ class SettingsViewModel(
     hasHeader: Boolean,
     conflictMode: ImportConflictMode,
     serverBase: String,
-  ): ImportDialogState {
-    return when (val res = CsvAndTimestampParser.parseCsvContent(rawText, delimiterOption.charValue, hasHeader)) {
+  ): ImportDialogState =
+    when (val res = CsvAndTimestampParser.parseCsvContent(rawText, delimiterOption.charValue, hasHeader)) {
       is CsvParseResult.Error -> {
         ImportDialogState(
           isOpen = true,
@@ -597,6 +594,7 @@ class SettingsViewModel(
           parseError = res.message,
         )
       }
+
       is CsvParseResult.Success -> {
         val rows = DynamicImporter.csvRowsToJsonElements(res.rows)
         val bundle = buildMappingForRows(rows, serverBase, explicitFields = res.headers)
@@ -617,17 +615,18 @@ class SettingsViewModel(
         )
       }
     }
-  }
 
   fun updateFieldMode(field: ImportTargetField, mode: FieldMappingMode) {
     val imp = _uiState.value.importState
     val prev = imp.fieldMapping[field] ?: FieldMappingEntry(FieldMappingMode.OMIT)
     val nextEntry = when (mode) {
       FieldMappingMode.OMIT -> prev.copy(mode = FieldMappingMode.OMIT)
+
       FieldMappingMode.FIELD -> prev.copy(
         mode = FieldMappingMode.FIELD,
         sourceField = prev.sourceField.ifEmpty { imp.sourceFields.firstOrNull().orEmpty() },
       )
+
       FieldMappingMode.CONSTANT -> prev.copy(
         mode = FieldMappingMode.CONSTANT,
         constantValue = prev.constantValue.ifEmpty { DynamicImporter.defaultConstantValue(field) },
@@ -652,10 +651,7 @@ class SettingsViewModel(
     applyUpdatedMapping(newMapping, debounce = imp.rawRows.size > DEBOUNCE_ROW_THRESHOLD)
   }
 
-  private fun applyUpdatedMapping(
-    newMapping: Map<ImportTargetField, FieldMappingEntry>,
-    debounce: Boolean,
-  ) {
+  private fun applyUpdatedMapping(newMapping: Map<ImportTargetField, FieldMappingEntry>, debounce: Boolean) {
     constantDebounceJob?.cancel()
     val imp = _uiState.value.importState
     val rows = imp.rawRows
@@ -869,22 +865,20 @@ class SettingsViewModel(
     a: ImportLinksResponse,
     b: ImportLinksResponse,
     totalRows: Int,
-  ): ImportLinksResponse {
-    return a.copy(
-      summary = ImportSummary(
-        total = totalRows,
-        created = a.summary.created + b.summary.created,
-        updated = a.summary.updated + b.summary.updated,
-        skipped = a.summary.skipped + b.summary.skipped,
-        failed = a.summary.failed + b.summary.failed,
-      ),
-      skippedSlugs = (a.skippedSlugs + b.skippedSlugs).distinct(),
-      createdSlugs = (a.createdSlugs + b.createdSlugs).distinct(),
-      updatedSlugs = (a.updatedSlugs + b.updatedSlugs).distinct(),
-      errors = (a.errors + b.errors).sortedBy { it.index },
-      results = (a.results + b.results).sortedBy { it.index },
-    )
-  }
+  ): ImportLinksResponse = a.copy(
+    summary = ImportSummary(
+      total = totalRows,
+      created = a.summary.created + b.summary.created,
+      updated = a.summary.updated + b.summary.updated,
+      skipped = a.summary.skipped + b.summary.skipped,
+      failed = a.summary.failed + b.summary.failed,
+    ),
+    skippedSlugs = (a.skippedSlugs + b.skippedSlugs).distinct(),
+    createdSlugs = (a.createdSlugs + b.createdSlugs).distinct(),
+    updatedSlugs = (a.updatedSlugs + b.updatedSlugs).distinct(),
+    errors = (a.errors + b.errors).sortedBy { it.index },
+    results = (a.results + b.results).sortedBy { it.index },
+  )
 
   companion object {
     private const val LARGE_FILE_CHAR_THRESHOLD = 50_000

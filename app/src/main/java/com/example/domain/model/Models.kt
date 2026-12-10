@@ -29,9 +29,7 @@ data class Principal(
 )
 
 @Serializable
-data class VerifyAuthResponse(
-  val principal: Principal,
-)
+data class VerifyAuthResponse(val principal: Principal)
 
 @Serializable
 data class LinkRecord(
@@ -51,18 +49,10 @@ data class LinkRecord(
 )
 
 @Serializable
-data class PaginationInfo(
-  val total: Int,
-  val limit: Int,
-  val offset: Int,
-  val hasMore: Boolean,
-)
+data class PaginationInfo(val total: Int, val limit: Int, val offset: Int, val hasMore: Boolean)
 
 @Serializable
-data class PaginatedLinks(
-  val data: List<LinkRecord>,
-  val pagination: PaginationInfo,
-)
+data class PaginatedLinks(val data: List<LinkRecord>, val pagination: PaginationInfo)
 
 @Serializable
 data class CreateLinkRequest(
@@ -120,42 +110,22 @@ data class LinkPatch(
 }
 
 @Serializable
-data class DeleteResult(
-  val deleted: Boolean,
-  val id: String,
-)
+data class DeleteResult(val deleted: Boolean, val id: String)
 
 @Serializable
-data class RevokeAllTokensResponse(
-  val deleted: Boolean,
-  val count: Int,
-  val truncated: Boolean = false,
-)
+data class RevokeAllTokensResponse(val deleted: Boolean, val count: Int, val truncated: Boolean = false)
 
 @Serializable
-data class DailyClickPoint(
-  val day: String,
-  val clicks: Int,
-)
+data class DailyClickPoint(val day: String, val clicks: Int)
 
 @Serializable
-data class DimensionRow(
-  val value: String,
-  val clicks: Int,
-)
+data class DimensionRow(val value: String, val clicks: Int)
 
 @Serializable
-data class StatsDimensions(
-  val country: List<DimensionRow>? = null,
-  val referrer: List<DimensionRow>? = null,
-)
+data class StatsDimensions(val country: List<DimensionRow>? = null, val referrer: List<DimensionRow>? = null)
 
 @Serializable
-data class StatsRange(
-  val days: Int,
-  val from: String,
-  val to: String,
-)
+data class StatsRange(val days: Int, val from: String, val to: String)
 
 @Serializable
 data class LinkStatsResponse(
@@ -176,15 +146,10 @@ data class TokenInfo(
 )
 
 @Serializable
-data class TokensListResponse(
-  val data: List<TokenInfo>,
-)
+data class TokensListResponse(val data: List<TokenInfo>)
 
 @Serializable
-data class CreateTokenRequest(
-  val name: String,
-  val expiresAt: String? = null,
-)
+data class CreateTokenRequest(val name: String, val expiresAt: String? = null)
 
 @Serializable
 data class CreateTokenResponse(
@@ -222,11 +187,7 @@ data class ExportedLink(
 )
 
 @Serializable
-data class ExportPagination(
-  val limit: Int,
-  val nextCursor: String? = null,
-  val hasMore: Boolean = false,
-)
+data class ExportPagination(val limit: Int, val nextCursor: String? = null, val hasMore: Boolean = false)
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -270,12 +231,7 @@ data class ImportSummary(
 )
 
 @Serializable
-data class ImportRowError(
-  val index: Int,
-  val slug: String? = null,
-  val code: String,
-  val message: String,
-)
+data class ImportRowError(val index: Int, val slug: String? = null, val code: String, val message: String)
 
 @Serializable
 data class ImportRowResult(
@@ -299,16 +255,10 @@ data class ImportLinksResponse(
 )
 
 @Serializable
-data class ApiErrorDetail(
-  val code: String,
-  val message: String,
-  val details: JsonElement? = null,
-)
+data class ApiErrorDetail(val code: String, val message: String, val details: JsonElement? = null)
 
 @Serializable
-data class ApiErrorEnvelope(
-  val error: ApiErrorDetail,
-)
+data class ApiErrorEnvelope(val error: ApiErrorDetail)
 
 enum class StatusFilter(val queryValue: Boolean?) {
   ALL(null),
@@ -316,10 +266,7 @@ enum class StatusFilter(val queryValue: Boolean?) {
   INACTIVE_ONLY(false),
 }
 
-enum class LinkSortOption(
-  val sortBy: String,
-  val sortOrder: String,
-) {
+enum class LinkSortOption(val sortBy: String, val sortOrder: String) {
   NEWEST("createdAt", "desc"),
   OLDEST("createdAt", "asc"),
   RECENTLY_UPDATED("updatedAt", "desc"),

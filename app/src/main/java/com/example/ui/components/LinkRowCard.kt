@@ -303,11 +303,13 @@ fun StatusBadgesRow(
   isActive: Boolean,
   statusCode: Int,
   forwardQuery: Boolean,
+  modifier: Modifier = Modifier,
 ) {
   val semantic = LocalSemanticColors.current
   val isPermanent = statusCode == 301 || statusCode == 308
 
   Row(
+    modifier = modifier,
     horizontalArrangement = Arrangement.spacedBy(4.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -346,9 +348,11 @@ fun StatusPill(
   bg: androidx.compose.ui.graphics.Color,
   fg: androidx.compose.ui.graphics.Color,
   border: androidx.compose.ui.graphics.Color,
+  modifier: Modifier = Modifier,
   mono: Boolean = false,
 ) {
   Surface(
+    modifier = modifier,
     color = bg,
     border = BorderStroke(1.dp, border),
     shape = MaterialTheme.shapes.extraSmall,

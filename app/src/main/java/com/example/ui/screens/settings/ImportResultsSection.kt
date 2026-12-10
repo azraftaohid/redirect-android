@@ -46,9 +46,9 @@ fun ImportResultsSection(
   result: ImportLinksResponse,
   importError: String?,
   isWideLayout: Boolean,
-  remainingRetryCount: Int = 0,
-  onRetryFailed: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
+  remainingRetryCount: Int = 0,
+  onRetryFailedRows: (() -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val clipboard = LocalClipboardManager.current
@@ -91,9 +91,9 @@ fun ImportResultsSection(
             )
           }
         }
-        if (importError != null && remainingRetryCount > 0 && onRetryFailed != null) {
+        if (importError != null && remainingRetryCount > 0 && onRetryFailedRows != null) {
           Button(
-            onClick = onRetryFailed,
+            onClick = onRetryFailedRows,
             modifier = Modifier
               .fillMaxWidth()
               .height(48.dp)
@@ -123,22 +123,44 @@ fun ImportResultsSection(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          ImportStatTile("Created", result.summary.created, semantic.successBg, semantic.successText, Modifier.weight(1f))
-          ImportStatTile("Updated", result.summary.updated, semantic.neutralBg, semantic.neutralText, Modifier.weight(1f))
+          ImportStatTile(
+            "Created",
+            result.summary.created,
+            semantic.successBg,
+            semantic.successText,
+            Modifier.weight(1f),
+          )
+          ImportStatTile(
+            "Updated",
+            result.summary.updated,
+            semantic.neutralBg,
+            semantic.neutralText,
+            Modifier.weight(1f),
+          )
         }
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          ImportStatTile("Skipped", result.summary.skipped, semantic.warningBg, semantic.warningText, Modifier.weight(1f))
+          ImportStatTile(
+            "Skipped",
+            result.summary.skipped,
+            semantic.warningBg,
+            semantic.warningText,
+            Modifier.weight(1f),
+          )
           ImportStatTile("Failed", result.summary.failed, semantic.dangerBg, semantic.dangerText, Modifier.weight(1f))
         }
       }
     }
 
     val skippedRows = result.results.filter { it.status == "skipped" }
-    val existingSlugs = skippedRows.filter { it.reason == "slug_exists" }.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
-    val dupBatchSlugs = skippedRows.filter { it.reason == "duplicate_in_batch" }.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
+    val existingSlugs = skippedRows.filter {
+      it.reason == "slug_exists"
+    }.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
+    val dupBatchSlugs = skippedRows.filter {
+      it.reason == "duplicate_in_batch"
+    }.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
     val fallbackSkipped = if (skippedRows.isEmpty()) result.skippedSlugs else emptyList()
 
     if (existingSlugs.isNotEmpty() || dupBatchSlugs.isNotEmpty() || fallbackSkipped.isNotEmpty()) {
@@ -226,13 +248,7 @@ fun ImportResultsSection(
 }
 
 @Composable
-private fun ImportStatTile(
-  label: String,
-  count: Int,
-  bg: Color,
-  fg: Color,
-  modifier: Modifier = Modifier,
-) {
+private fun ImportStatTile(label: String, count: Int, bg: Color, fg: Color, modifier: Modifier = Modifier) {
   Surface(
     modifier = modifier,
     color = bg,

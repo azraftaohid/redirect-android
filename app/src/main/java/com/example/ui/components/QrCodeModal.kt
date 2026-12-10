@@ -49,11 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun QrCodeModal(
-  link: LinkRecord,
-  serverBaseUrl: String,
-  onDismiss: () -> Unit,
-) {
+fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val shortUrl = remember(serverBaseUrl, link.slug) {

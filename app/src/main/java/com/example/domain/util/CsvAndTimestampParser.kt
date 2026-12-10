@@ -16,11 +16,8 @@ enum class CsvDelimiterOption(val charValue: Char?, val label: String) {
 }
 
 sealed interface CsvParseResult {
-  data class Success(
-    val delimiter: Char,
-    val headers: List<String>,
-    val rows: List<Map<String, String>>,
-  ) : CsvParseResult
+  data class Success(val delimiter: Char, val headers: List<String>, val rows: List<Map<String, String>>) :
+    CsvParseResult
 
   data class Error(val message: String) : CsvParseResult
 }
@@ -34,15 +31,23 @@ object CsvAndTimestampParser {
     Regex("^(\\d{4})-(\\d{2})-(\\d{2})[T\\s]+(\\d{2}):(\\d{2})(?::(\\d{2})(?:\\.(\\d+))?)?$", RegexOption.IGNORE_CASE)
   private val DATE_ONLY_REGEX = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$")
   private val ISO_WITH_TZ_REGEX =
-    Regex("^(\\d{4})-(\\d{2})-(\\d{2})[T\\s](\\d{2}):(\\d{2})(?::(\\d{2})(?:\\.(\\d+))?)?(Z|[+-]\\d{2}:?\\d{2})$", RegexOption.IGNORE_CASE)
+    Regex(
+      "^(\\d{4})-(\\d{2})-(\\d{2})[T\\s](\\d{2}):(\\d{2})(?::(\\d{2})(?:\\.(\\d+))?)?(Z|[+-]\\d{2}:?\\d{2})$",
+      RegexOption.IGNORE_CASE,
+    )
   private val SLASH_DATETIME_REGEX =
-    Regex("^(?:(\\d{4})/(\\d{1,2})/(\\d{1,2})|(\\d{1,2})/(\\d{1,2})/(\\d{4}))(?:\\s+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?:\\s*(GMT|UTC|[+-]\\d{2}:?\\d{2}))?)?$", RegexOption.IGNORE_CASE)
+    Regex(
+      "^(?:(\\d{4})/(\\d{1,2})/(\\d{1,2})|(\\d{1,2})/(\\d{1,2})/(\\d{4}))(?:\\s+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?:\\s*(GMT|UTC|[+-]\\d{2}:?\\d{2}))?)?$",
+      RegexOption.IGNORE_CASE,
+    )
   private val MONTH_NAME_REGEX =
-    Regex("\\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\b", RegexOption.IGNORE_CASE)
+    Regex(
+      "\\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\b",
+      RegexOption.IGNORE_CASE,
+    )
   private val FOUR_DIGIT_YEAR_REGEX = Regex("\\b(?:19\\d\\d|2\\d{3})\\b")
 
-  fun stripBom(text: String): String =
-    if (text.isNotEmpty() && text[0] == '\uFEFF') text.substring(1) else text
+  fun stripBom(text: String): String = if (text.isNotEmpty() && text[0] == '\uFEFF') text.substring(1) else text
 
   fun detectCsvDelimiter(rawText: String): Char {
     val clean = stripBom(rawText)
@@ -86,11 +91,7 @@ object CsvAndTimestampParser {
     }
   }
 
-  fun parseCsvContent(
-    rawText: String,
-    delimiter: Char? = null,
-    hasHeader: Boolean = true,
-  ): CsvParseResult {
+  fun parseCsvContent(rawText: String, delimiter: Char? = null, hasHeader: Boolean = true): CsvParseResult {
     val clean = stripBom(rawText)
     if (clean.trim().isEmpty()) {
       return CsvParseResult.Error("CSV file is empty.")
@@ -229,7 +230,9 @@ object CsvAndTimestampParser {
     second: Int = 0,
     ms: Int = 0,
   ): Long? {
-    if (year !in 1900..9999 || month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) {
+    if (year !in 1900..9999 || month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 ||
+      second !in 0..59
+    ) {
       return null
     }
     val cal = Calendar.getInstance(utcTimeZone).apply {

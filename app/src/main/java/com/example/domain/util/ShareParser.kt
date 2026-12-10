@@ -1,9 +1,6 @@
 package com.example.domain.util
 
-data class SharedPayload(
-  val url: String = "",
-  val title: String = "",
-)
+data class SharedPayload(val url: String = "", val title: String = "")
 
 object ShareParser {
   private val URL_REGEX = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
@@ -30,6 +27,7 @@ object ShareParser {
           .trim()
         remainder.ifEmpty { safeSubject }
       }
+
       matchFromSubject != null -> {
         safeSubject.removeRange(matchFromSubject.range)
           .replace(Regex("""\s+"""), " ")
@@ -37,6 +35,7 @@ object ShareParser {
           .trim('-', '|', ':')
           .trim()
       }
+
       else -> safeSubject
     }
 

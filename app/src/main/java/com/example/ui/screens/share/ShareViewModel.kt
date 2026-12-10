@@ -33,9 +33,7 @@ sealed interface ShareEvent {
   data class CreatedAndCopied(val shortUrl: String) : ShareEvent
 }
 
-class ShareViewModel(
-  private val repository: RedirectRepository,
-) : ViewModel() {
+class ShareViewModel(private val repository: RedirectRepository) : ViewModel() {
   private val _uiState = MutableStateFlow(ShareUiState())
   val uiState: StateFlow<ShareUiState> = _uiState.asStateFlow()
 

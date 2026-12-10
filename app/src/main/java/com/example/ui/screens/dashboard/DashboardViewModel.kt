@@ -51,9 +51,7 @@ sealed interface DashboardEvent {
   data class ShowMessage(val text: String) : DashboardEvent
 }
 
-class DashboardViewModel(
-  private val repository: RedirectRepository,
-) : ViewModel() {
+class DashboardViewModel(private val repository: RedirectRepository) : ViewModel() {
   private val _uiState = MutableStateFlow(DashboardUiState())
   val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
 

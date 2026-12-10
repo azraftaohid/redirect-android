@@ -110,6 +110,7 @@ fun DashboardScreen(
             viewModel.openQrModal(event.link)
           }
         }
+
         is DashboardEvent.ShowMessage -> {
           snackbarHostState.showSnackbar(event.text)
         }

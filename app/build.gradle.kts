@@ -2,6 +2,7 @@ plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.kotlin.serialization)
+  alias(libs.plugins.spotless)
 }
 
 android {
@@ -49,6 +50,17 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+}
+
+spotless {
+  kotlin {
+    target("src/**/*.kt")
+    ktlint("1.8.0").customRuleSets(listOf("io.nlopez.compose.rules:ktlint:0.6.10"))
+  }
+  kotlinGradle {
+    target("*.gradle.kts")
+    ktlint("1.8.0")
   }
 }
 

@@ -44,11 +44,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class RedirectApiException(
-  val status: Int,
-  val code: String,
-  override val message: String,
-) : Exception(message)
+class RedirectApiException(val status: Int, val code: String, override val message: String) : Exception(message)
 
 class AccessSessionExpiredException(
   val status: Int,
@@ -64,9 +60,7 @@ class ImportChunkException(
   val causeException: Throwable? = null,
 ) : Exception(message, causeException)
 
-class RedirectApiClient(
-  private val client: OkHttpClient = defaultOkHttpClient(),
-) {
+class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()) {
   private val json = Json {
     ignoreUnknownKeys = true
     explicitNulls = false
@@ -155,14 +149,12 @@ class RedirectApiClient(
     )
   }
 
-  suspend fun getLink(config: ServerConfig, id: String): LinkRecord {
-    return executeJson(
-      config = config,
-      method = "GET",
-      path = "/api/v1/links/$id",
-      deserializer = LinkRecord.serializer(),
-    )
-  }
+  suspend fun getLink(config: ServerConfig, id: String): LinkRecord = executeJson(
+    config = config,
+    method = "GET",
+    path = "/api/v1/links/$id",
+    deserializer = LinkRecord.serializer(),
+  )
 
   suspend fun patchLink(config: ServerConfig, id: String, patch: LinkPatch): LinkRecord {
     val bodyStr = patch.toJsonObject().toString()
@@ -175,33 +167,27 @@ class RedirectApiClient(
     )
   }
 
-  suspend fun deleteLink(config: ServerConfig, id: String): DeleteResult {
-    return executeJson(
-      config = config,
-      method = "DELETE",
-      path = "/api/v1/links/$id",
-      deserializer = DeleteResult.serializer(),
-    )
-  }
+  suspend fun deleteLink(config: ServerConfig, id: String): DeleteResult = executeJson(
+    config = config,
+    method = "DELETE",
+    path = "/api/v1/links/$id",
+    deserializer = DeleteResult.serializer(),
+  )
 
-  suspend fun getLinkStats(config: ServerConfig, id: String, days: Int): LinkStatsResponse {
-    return executeJson(
-      config = config,
-      method = "GET",
-      path = "/api/v1/links/$id/stats",
-      queryParams = mapOf("days" to days.toString()),
-      deserializer = LinkStatsResponse.serializer(),
-    )
-  }
+  suspend fun getLinkStats(config: ServerConfig, id: String, days: Int): LinkStatsResponse = executeJson(
+    config = config,
+    method = "GET",
+    path = "/api/v1/links/$id/stats",
+    queryParams = mapOf("days" to days.toString()),
+    deserializer = LinkStatsResponse.serializer(),
+  )
 
-  suspend fun listTokens(config: ServerConfig): List<TokenInfo> {
-    return executeJson(
-      config = config,
-      method = "GET",
-      path = "/api/v1/tokens",
-      deserializer = TokensListResponse.serializer(),
-    ).data
-  }
+  suspend fun listTokens(config: ServerConfig): List<TokenInfo> = executeJson(
+    config = config,
+    method = "GET",
+    path = "/api/v1/tokens",
+    deserializer = TokensListResponse.serializer(),
+  ).data
 
   suspend fun createToken(config: ServerConfig, request: CreateTokenRequest): CreateTokenResponse {
     val bodyStr = json.encodeToString(CreateTokenRequest.serializer(), request)
@@ -214,33 +200,27 @@ class RedirectApiClient(
     )
   }
 
-  suspend fun revokeToken(config: ServerConfig, id: String): DeleteResult {
-    return executeJson(
-      config = config,
-      method = "DELETE",
-      path = "/api/v1/tokens/$id",
-      deserializer = DeleteResult.serializer(),
-    )
-  }
+  suspend fun revokeToken(config: ServerConfig, id: String): DeleteResult = executeJson(
+    config = config,
+    method = "DELETE",
+    path = "/api/v1/tokens/$id",
+    deserializer = DeleteResult.serializer(),
+  )
 
-  suspend fun revokeAllTokens(config: ServerConfig): RevokeAllTokensResponse {
-    return executeJson(
-      config = config,
-      method = "DELETE",
-      path = "/api/v1/tokens",
-      deserializer = RevokeAllTokensResponse.serializer(),
-    )
-  }
+  suspend fun revokeAllTokens(config: ServerConfig): RevokeAllTokensResponse = executeJson(
+    config = config,
+    method = "DELETE",
+    path = "/api/v1/tokens",
+    deserializer = RevokeAllTokensResponse.serializer(),
+  )
 
-  suspend fun rotateInitialToken(config: ServerConfig): RotateInitialTokenResponse {
-    return executeJson(
-      config = config,
-      method = "POST",
-      path = "/api/v1/tokens/initial/rotate",
-      body = ByteArray(0).toRequestBody(null),
-      deserializer = RotateInitialTokenResponse.serializer(),
-    )
-  }
+  suspend fun rotateInitialToken(config: ServerConfig): RotateInitialTokenResponse = executeJson(
+    config = config,
+    method = "POST",
+    path = "/api/v1/tokens/initial/rotate",
+    body = ByteArray(0).toRequestBody(null),
+    deserializer = RotateInitialTokenResponse.serializer(),
+  )
 
   suspend fun exportAllLinks(
     config: ServerConfig,
@@ -416,7 +396,9 @@ class RedirectApiClient(
             val base = parsedError?.message ?: "Too many requests."
             "$base Try again in ${retryAfter}s."
           }
+
           parsedError != null -> "${parsedError.message}$detailSuffix"
+
           else -> "Request failed with HTTP ${response.code}"
         }
         throw RedirectApiException(
@@ -433,11 +415,7 @@ class RedirectApiClient(
     }
   }
 
-  private fun buildUrl(
-    baseUrl: String,
-    path: String,
-    queryParams: Map<String, String> = emptyMap(),
-  ): String {
+  private fun buildUrl(baseUrl: String, path: String, queryParams: Map<String, String> = emptyMap()): String {
     val normalized = ValidationUtils.normalizeServerBaseUrl(baseUrl)
     val parsed = "$normalized$path".toHttpUrlOrNull()
       ?: throw IllegalArgumentException("Invalid server URL: $baseUrl")

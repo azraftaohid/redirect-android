@@ -51,20 +51,14 @@ object DateUtils {
     return null
   }
 
-  fun formatIsoUtc(epochMillis: Long): String {
-    return isoMillisFormat.format(Date(epochMillis))
-  }
+  fun formatIsoUtc(epochMillis: Long): String = isoMillisFormat.format(Date(epochMillis))
 
-  fun formatUtcDay(epochMillis: Long): String {
-    return utcDayFormat.format(Date(epochMillis))
-  }
+  fun formatUtcDay(epochMillis: Long): String = utcDayFormat.format(Date(epochMillis))
 
-  fun parseUtcDay(day: String): Long? {
-    return try {
-      utcDayFormat.parse(day.trim())?.time
-    } catch (_: Exception) {
-      null
-    }
+  fun parseUtcDay(day: String): Long? = try {
+    utcDayFormat.parse(day.trim())?.time
+  } catch (_: Exception) {
+    null
   }
 
   fun formatLocalDateTime(iso: String?): String {
@@ -72,9 +66,7 @@ object DateUtils {
     return localDisplayFormat.format(Date(millis))
   }
 
-  fun formatLocalDateTime(epochMillis: Long): String {
-    return localDisplayFormat.format(Date(epochMillis))
-  }
+  fun formatLocalDateTime(epochMillis: Long): String = localDisplayFormat.format(Date(epochMillis))
 
   fun formatLocalDate(iso: String?): String {
     val millis = parseIsoUtc(iso) ?: return ""

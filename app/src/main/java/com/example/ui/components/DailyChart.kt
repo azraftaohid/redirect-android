@@ -37,10 +37,7 @@ import com.example.ui.theme.MonoFontFamily
 import kotlin.math.roundToInt
 
 @Composable
-fun DailyChart(
-  points: List<DailyClickPoint>,
-  modifier: Modifier = Modifier,
-) {
+fun DailyChart(points: List<DailyClickPoint>, modifier: Modifier = Modifier) {
   var selectedIndex by remember(points) { mutableStateOf<Int?>(null) }
 
   if (points.isEmpty()) {

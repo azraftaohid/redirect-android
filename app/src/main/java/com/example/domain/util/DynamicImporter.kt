@@ -38,22 +38,11 @@ enum class ImportTargetField(
 
 enum class FieldMappingMode { OMIT, FIELD, CONSTANT }
 
-data class FieldMappingEntry(
-  val mode: FieldMappingMode,
-  val sourceField: String = "",
-  val constantValue: String = "",
-)
+data class FieldMappingEntry(val mode: FieldMappingMode, val sourceField: String = "", val constantValue: String = "")
 
-data class JsonArrayCandidate(
-  val path: String,
-  val label: String,
-  val items: List<JsonElement>,
-)
+data class JsonArrayCandidate(val path: String, val label: String, val items: List<JsonElement>)
 
-data class ValidTransformedImportItem(
-  val originalIndex: Int,
-  val link: ImportLinkInput,
-)
+data class ValidTransformedImportItem(val originalIndex: Int, val link: ImportLinkInput)
 
 data class TransformMappedRowsResult(
   val validItems: List<ValidTransformedImportItem>,
@@ -66,7 +55,10 @@ data class TransformMappedRowsResult(
 }
 
 object DynamicImporter {
-  private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+  private val json = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+  }
   private val WHITESPACE_REGEX = Regex("\\s+")
   private val NON_ALPHANUM_FIELD_REGEX = Regex("[^a-z0-9$]")
   private val TAG_SPLIT_REGEX = Regex("[,;|]+")
@@ -77,14 +69,28 @@ object DynamicImporter {
       "target", "href", "link", "originalurl", "\$value",
     ),
     ImportTargetField.SLUG to listOf(
-      "slug", "short", "shortcode", "alias", "code", "keyword", "backhalf", "customslug",
+      "slug",
+      "short",
+      "shortcode",
+      "alias",
+      "code",
+      "keyword",
+      "backhalf",
+      "customslug",
     ),
     ImportTargetField.TITLE to listOf("title", "name", "label", "description"),
     ImportTargetField.STATUS_CODE to listOf("statuscode", "httpstatus", "redirecttype", "codehttp"),
     ImportTargetField.TAGS to listOf("tags", "tag", "labels", "categories"),
     ImportTargetField.IS_ACTIVE to listOf("isactive", "active", "enabled"),
     ImportTargetField.FORWARD_QUERY to listOf("forwardquery", "passquery", "preservequery", "forwardparams"),
-    ImportTargetField.EXPIRES_AT to listOf("expiresat", "expires", "expiry", "expiration", "expirationdate", "expireat"),
+    ImportTargetField.EXPIRES_AT to listOf(
+      "expiresat",
+      "expires",
+      "expiry",
+      "expiration",
+      "expirationdate",
+      "expireat",
+    ),
     ImportTargetField.CREATED_AT to listOf("createdat", "created", "datecreated", "createddate", "timestamp"),
     ImportTargetField.UPDATED_AT to listOf("updatedat", "updated", "modified", "modifiedat", "lastmodified"),
   )
@@ -225,10 +231,12 @@ object DynamicImporter {
             tagsError = "tags: Cannot exceed ${ValidationUtils.MAX_TAGS} tags."
             null
           }
+
           normalized.any { it.length > ValidationUtils.MAX_TAG_LENGTH } -> {
             tagsError = "tags: Tag must be at most ${ValidationUtils.MAX_TAG_LENGTH} characters."
             null
           }
+
           else -> normalized
         }
       }
@@ -333,11 +341,7 @@ object DynamicImporter {
     }
     if (root !is JsonObject) return emptyList()
 
-    data class RankedCandidate(
-      val candidate: JsonArrayCandidate,
-      val depth: Int,
-      val order: Int,
-    )
+    data class RankedCandidate(val candidate: JsonArrayCandidate, val depth: Int, val order: Int)
 
     val found = mutableListOf<RankedCandidate>()
     val queue = ArrayDeque<Triple<JsonObject, String, Int>>()
@@ -363,6 +367,7 @@ object DynamicImporter {
               ),
             )
           }
+
           value is JsonObject && depth + 1 < maxDepth -> {
             queue.add(Triple(value, path, depth + 1))
           }
@@ -380,10 +385,8 @@ object DynamicImporter {
     ).map { it.candidate }
   }
 
-  fun csvRowsToJsonElements(rows: List<Map<String, String>>): List<JsonElement> {
-    return rows.map { row ->
-      JsonObject(row.mapValues { (_, v) -> JsonPrimitive(v) })
-    }
+  fun csvRowsToJsonElements(rows: List<Map<String, String>>): List<JsonElement> = rows.map { row ->
+    JsonObject(row.mapValues { (_, v) -> JsonPrimitive(v) })
   }
 
   fun discoverSourceFields(items: List<JsonElement>, sampleLimit: Int = 100): List<String> {
@@ -487,10 +490,7 @@ object DynamicImporter {
     return mapping
   }
 
-  private fun resolveRawValue(
-    row: JsonElement,
-    entry: FieldMappingEntry?,
-  ): JsonElement? {
+  private fun resolveRawValue(row: JsonElement, entry: FieldMappingEntry?): JsonElement? {
     if (entry == null || entry.mode == FieldMappingMode.OMIT) return null
     if (entry.mode == FieldMappingMode.CONSTANT) return JsonPrimitive(entry.constantValue)
     if (entry.sourceField.isEmpty()) return null
@@ -552,7 +552,8 @@ object DynamicImporter {
     } else {
       val trimmed = el.content.trim()
       if (trimmed.isEmpty()) return Result.success(null)
-      trimmed.toIntOrNull() ?: return Result.failure(IllegalArgumentException("Invalid statusCode \"${trimmed.take(16)}\"."))
+      trimmed.toIntOrNull()
+        ?: return Result.failure(IllegalArgumentException("Invalid statusCode \"${trimmed.take(16)}\"."))
     }
     if (num !in ValidationUtils.REDIRECT_STATUS_CODES) {
       return Result.failure(IllegalArgumentException("statusCode must be 301, 302, 307, or 308 (got $num)."))
@@ -568,10 +569,12 @@ object DynamicImporter {
         for (item in el) {
           when (item) {
             is JsonNull -> Unit
+
             is JsonPrimitive -> {
               val s = item.content.trim()
               if (s.isNotEmpty()) rawStrings.add(s)
             }
+
             is JsonObject -> {
               val named = (item["name"] ?: item["label"] ?: item["tag"] ?: item["value"]) as? JsonPrimitive
               if (named != null && named.isString) {
@@ -581,12 +584,14 @@ object DynamicImporter {
                 return Result.failure(IllegalArgumentException("Invalid tag object in tags array."))
               }
             }
+
             else -> {
               return Result.failure(IllegalArgumentException("Invalid item in tags array."))
             }
           }
         }
       }
+
       is JsonPrimitive -> {
         if (!el.isString) return Result.failure(IllegalArgumentException("Unsupported tags value."))
         val trimmed = el.content.trim()
@@ -600,6 +605,7 @@ object DynamicImporter {
           .filter { it.isNotEmpty() }
           .forEach { rawStrings.add(it) }
       }
+
       else -> return Result.failure(IllegalArgumentException("Unsupported tags value."))
     }
 
@@ -608,7 +614,9 @@ object DynamicImporter {
       .filter { it.isNotEmpty() }
       .distinct()
     if (normalized.any { it.length > ValidationUtils.MAX_TAG_LENGTH }) {
-      return Result.failure(IllegalArgumentException("Tag must be at most ${ValidationUtils.MAX_TAG_LENGTH} characters."))
+      return Result.failure(
+        IllegalArgumentException("Tag must be at most ${ValidationUtils.MAX_TAG_LENGTH} characters."),
+      )
     }
     if (normalized.size > ValidationUtils.MAX_TAGS) {
       return Result.failure(IllegalArgumentException("Cannot exceed ${ValidationUtils.MAX_TAGS} tags."))
@@ -677,7 +685,8 @@ object DynamicImporter {
               val prevRowIdx = seenSlugs[cleanedSlugCandidate]
               if (prevRowIdx != null) {
                 rowErrorCode = "duplicate_in_batch"
-                rowErrorMessage = "slug: Duplicate slug \"$cleanedSlugCandidate\" in file (already used on row #${prevRowIdx + 1})."
+                rowErrorMessage =
+                  "slug: Duplicate slug \"$cleanedSlugCandidate\" in file (already used on row #${prevRowIdx + 1})."
               } else {
                 seenSlugs[cleanedSlugCandidate] = index
                 validSlug = cleanedSlugCandidate

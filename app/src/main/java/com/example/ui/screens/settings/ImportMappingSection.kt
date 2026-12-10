@@ -71,12 +71,12 @@ fun ImportFieldMappingCard(
   firstRow: JsonElement?,
   fieldMapping: Map<ImportTargetField, FieldMappingEntry>,
   isImporting: Boolean,
-  autoCollapseCoreWhenClean: Boolean = false,
-  optionalInitiallyExpanded: Boolean = false,
   onModeChange: (ImportTargetField, FieldMappingMode) -> Unit,
   onSourceFieldChange: (ImportTargetField, String) -> Unit,
   onConstantChange: (ImportTargetField, String) -> Unit,
   modifier: Modifier = Modifier,
+  autoCollapseCoreWhenClean: Boolean = false,
+  optionalInitiallyExpanded: Boolean = false,
 ) {
   val semantic = LocalSemanticColors.current
 
@@ -332,10 +332,7 @@ fun ImportFieldMappingCard(
 }
 
 @Composable
-fun ImportPreflightAndPreviewCard(
-  transformedResult: TransformMappedRowsResult,
-  modifier: Modifier = Modifier,
-) {
+fun ImportPreflightAndPreviewCard(transformedResult: TransformMappedRowsResult, modifier: Modifier = Modifier) {
   val semantic = LocalSemanticColors.current
   var showAllWarnings by remember { mutableStateOf(false) }
 
@@ -366,8 +363,9 @@ fun ImportPreflightAndPreviewCard(
               tint = semantic.warningText,
               modifier = Modifier.size(18.dp),
             )
+            val failedRowCount = transformedResult.clientErrors.size
             Text(
-              text = "${transformedResult.clientErrors.size} row${if (transformedResult.clientErrors.size == 1) "" else "s"} failed validation and will be skipped",
+              text = "$failedRowCount row${if (failedRowCount == 1) "" else "s"} failed validation and will be skipped",
               style = MaterialTheme.typography.labelLarge,
               color = semantic.warningText,
             )
@@ -543,6 +541,7 @@ private fun FieldMappingItem(
 
     when (entry.mode) {
       FieldMappingMode.OMIT -> Unit
+
       FieldMappingMode.FIELD -> {
         var expanded by remember { mutableStateOf(false) }
         val sampleText = remember(firstRow, entry.sourceField) {
@@ -627,6 +626,7 @@ private fun FieldMappingItem(
           }
         }
       }
+
       FieldMappingMode.CONSTANT -> {
         when (field) {
           ImportTargetField.STATUS_CODE -> {
@@ -646,6 +646,7 @@ private fun FieldMappingItem(
               }
             }
           }
+
           ImportTargetField.IS_ACTIVE, ImportTargetField.FORWARD_QUERY -> {
             val boolOpts = listOf("true" to "Enabled (true)", "false" to "Disabled (false)")
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -661,6 +662,7 @@ private fun FieldMappingItem(
               }
             }
           }
+
           else -> {
             OutlinedTextField(
               value = entry.constantValue,

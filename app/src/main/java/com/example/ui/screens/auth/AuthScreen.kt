@@ -90,11 +90,7 @@ private enum class AuthFocusField {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AuthScreen(
-  session: SessionState,
-  repository: RedirectRepository,
-  modifier: Modifier = Modifier,
-) {
+fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: Modifier = Modifier) {
   val context = LocalContext.current
   val clipboard = LocalClipboardManager.current
   val scope = rememberCoroutineScope()

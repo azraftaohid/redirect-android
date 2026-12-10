@@ -9,31 +9,27 @@ import com.example.domain.model.ServerConfig
 class SecurePreferences(context: Context) {
   private val prefs: SharedPreferences = createPrefs(context)
 
-  private fun createPrefs(context: Context): SharedPreferences {
-    return try {
-      val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
-      EncryptedSharedPreferences.create(
-        PREFS_FILE,
-        masterKeyAlias,
-        context,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-      )
-    } catch (_: Exception) {
-      // Fallback for JVM test environments without Android Keystore hardware
-      context.getSharedPreferences(PREFS_FILE_FALLBACK, Context.MODE_PRIVATE)
-    }
+  private fun createPrefs(context: Context): SharedPreferences = try {
+    val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+    EncryptedSharedPreferences.create(
+      PREFS_FILE,
+      masterKeyAlias,
+      context,
+      EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+      EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+    )
+  } catch (_: Exception) {
+    // Fallback for JVM test environments without Android Keystore hardware
+    context.getSharedPreferences(PREFS_FILE_FALLBACK, Context.MODE_PRIVATE)
   }
 
-  fun loadConfig(): ServerConfig {
-    return ServerConfig(
-      baseUrl = prefs.getString(KEY_BASE_URL, "").orEmpty(),
-      apiToken = prefs.getString(KEY_API_TOKEN, "").orEmpty(),
-      tokenSetAtMillis = prefs.getLong(KEY_TOKEN_SET_AT, 0L),
-      cfAccessClientId = prefs.getString(KEY_CF_CLIENT_ID, "").orEmpty(),
-      cfAccessClientSecret = prefs.getString(KEY_CF_CLIENT_SECRET, "").orEmpty(),
-    )
-  }
+  fun loadConfig(): ServerConfig = ServerConfig(
+    baseUrl = prefs.getString(KEY_BASE_URL, "").orEmpty(),
+    apiToken = prefs.getString(KEY_API_TOKEN, "").orEmpty(),
+    tokenSetAtMillis = prefs.getLong(KEY_TOKEN_SET_AT, 0L),
+    cfAccessClientId = prefs.getString(KEY_CF_CLIENT_ID, "").orEmpty(),
+    cfAccessClientSecret = prefs.getString(KEY_CF_CLIENT_SECRET, "").orEmpty(),
+  )
 
   fun saveConfig(config: ServerConfig) {
     prefs.edit()

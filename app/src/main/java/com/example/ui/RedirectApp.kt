@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -90,6 +91,7 @@ fun RedirectApp(
   repository: RedirectRepository,
   pendingShare: SharedPayload?,
   onConsumePendingShare: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   val session by repository.session.collectAsStateWithLifecycle()
 
@@ -99,18 +101,15 @@ fun RedirectApp(
 
   if (session.isBootstrapping) {
     Box(
-      modifier = Modifier
+      modifier = modifier
         .fillMaxSize()
         .safeDrawingPadding(),
       contentAlignment = Alignment.Center,
     ) {
       CircularProgressIndicator()
     }
-    return
-  }
-
-  if (!session.isAuthenticated) {
-    Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+  } else if (!session.isAuthenticated) {
+    Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
       AuthScreen(
         session = session,
         repository = repository,
@@ -119,17 +118,14 @@ fun RedirectApp(
           .consumeWindowInsets(innerPadding),
       )
     }
-    return
-  }
+  } else {
+    val navController = rememberNavController()
+    val snackbarHostState = remember { SnackbarHostState() }
 
-  val navController = rememberNavController()
-  val snackbarHostState = remember { SnackbarHostState() }
-
-  val vmFactory = remember(repository) {
-    object : ViewModelProvider.Factory {
-      @Suppress("UNCHECKED_CAST")
-      override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        return when (modelClass) {
+    val vmFactory = remember(repository) {
+      object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
           DashboardViewModel::class.java -> DashboardViewModel(repository) as T
           ShareViewModel::class.java -> ShareViewModel(repository) as T
           SettingsViewModel::class.java -> SettingsViewModel(repository) as T
@@ -137,232 +133,232 @@ fun RedirectApp(
         }
       }
     }
-  }
 
-  val dashboardVm: DashboardViewModel = viewModel(factory = vmFactory)
-  val shareVm: ShareViewModel = viewModel(factory = vmFactory)
-  val settingsVm: SettingsViewModel = viewModel(factory = vmFactory)
+    val dashboardVm: DashboardViewModel = viewModel(factory = vmFactory)
+    val shareVm: ShareViewModel = viewModel(factory = vmFactory)
+    val settingsVm: SettingsViewModel = viewModel(factory = vmFactory)
 
-  LaunchedEffect(pendingShare) {
-    if (pendingShare != null) {
-      shareVm.applyIncomingShare(pendingShare)
-      navController.navigate(ShareRoute) {
+    val currentOnConsumePendingShare by rememberUpdatedState(onConsumePendingShare)
+    LaunchedEffect(pendingShare) {
+      if (pendingShare != null) {
+        shareVm.applyIncomingShare(pendingShare)
+        navController.navigate(ShareRoute) {
+          popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+          launchSingleTop = true
+          restoreState = true
+        }
+        currentOnConsumePendingShare()
+      }
+    }
+
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = navBackStackEntry?.destination
+    val isOnStats = currentDestination?.hasRoute<StatsRoute>() == true
+
+    val navigateToTab: (Any) -> Unit = { route ->
+      navController.navigate(route) {
         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
         launchSingleTop = true
         restoreState = true
       }
-      onConsumePendingShare()
     }
-  }
 
-  val navBackStackEntry by navController.currentBackStackEntryAsState()
-  val currentDestination = navBackStackEntry?.destination
-  val isOnStats = currentDestination?.hasRoute<StatsRoute>() == true
-
-  val navigateToTab: (Any) -> Unit = { route ->
-    navController.navigate(route) {
-      popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-      launchSingleTop = true
-      restoreState = true
+    val serverHostLabel = remember(session.config.baseUrl) {
+      ValidationUtils.extractHostname(session.config.baseUrl) ?: session.config.baseUrl
     }
-  }
 
-  val serverHostLabel = remember(session.config.baseUrl) {
-    ValidationUtils.extractHostname(session.config.baseUrl) ?: session.config.baseUrl
-  }
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+      val useRail = maxWidth >= 600.dp
 
-  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-    val useRail = maxWidth >= 600.dp
+      Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        topBar = {
+          if (!isOnStats) {
+            TopAppBar(
+              title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  AppBrandHeader()
+                  if (serverHostLabel.isNotBlank()) {
+                    Text(
+                      text = "  ·  $serverHostLabel",
+                      style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              },
+              colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.background,
+              ),
+            )
+          }
+        },
+        bottomBar = {
+          if (!useRail && !isOnStats) {
+            NavigationBar(
+              containerColor = MaterialTheme.colorScheme.surface,
+            ) {
+              NavigationBarItem(
+                selected = currentDestination?.hasRoute<LinksRoute>() == true,
+                onClick = { navigateToTab(LinksRoute) },
+                icon = {
+                  Icon(
+                    imageVector = if (currentDestination?.hasRoute<LinksRoute>() == true) {
+                      Icons.Filled.Link
+                    } else {
+                      Icons.Outlined.Link
+                    },
+                    contentDescription = stringResource(R.string.nav_links),
+                  )
+                },
+                label = { Text(stringResource(R.string.nav_links)) },
+                modifier = Modifier.testTag("nav_tab_links"),
+              )
+              NavigationBarItem(
+                selected = currentDestination?.hasRoute<ShareRoute>() == true,
+                onClick = { navigateToTab(ShareRoute) },
+                icon = {
+                  Icon(
+                    imageVector = if (currentDestination?.hasRoute<ShareRoute>() == true) {
+                      Icons.Filled.Share
+                    } else {
+                      Icons.Outlined.Share
+                    },
+                    contentDescription = stringResource(R.string.nav_share),
+                  )
+                },
+                label = { Text(stringResource(R.string.nav_share)) },
+                modifier = Modifier.testTag("nav_tab_share"),
+              )
+              NavigationBarItem(
+                selected = currentDestination?.hasRoute<SettingsRoute>() == true,
+                onClick = { navigateToTab(SettingsRoute) },
+                icon = {
+                  Icon(
+                    imageVector = if (currentDestination?.hasRoute<SettingsRoute>() == true) {
+                      Icons.Filled.Settings
+                    } else {
+                      Icons.Outlined.Settings
+                    },
+                    contentDescription = stringResource(R.string.nav_settings),
+                  )
+                },
+                label = { Text(stringResource(R.string.nav_settings)) },
+                modifier = Modifier.testTag("nav_tab_settings"),
+              )
+            }
+          }
+        },
+      ) { innerPadding ->
+        Row(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(innerPadding)
+            .consumeWindowInsets(innerPadding),
+        ) {
+          if (useRail && !isOnStats) {
+            NavigationRail(
+              modifier = Modifier.fillMaxHeight(),
+              containerColor = MaterialTheme.colorScheme.surface,
+            ) {
+              NavigationRailItem(
+                selected = currentDestination?.hasRoute<LinksRoute>() == true,
+                onClick = { navigateToTab(LinksRoute) },
+                icon = { Icon(Icons.Filled.Link, contentDescription = stringResource(R.string.nav_links)) },
+                label = { Text(stringResource(R.string.nav_links)) },
+              )
+              NavigationRailItem(
+                selected = currentDestination?.hasRoute<ShareRoute>() == true,
+                onClick = { navigateToTab(ShareRoute) },
+                icon = { Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.nav_share)) },
+                label = { Text(stringResource(R.string.nav_share)) },
+              )
+              NavigationRailItem(
+                selected = currentDestination?.hasRoute<SettingsRoute>() == true,
+                onClick = { navigateToTab(SettingsRoute) },
+                icon = { Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.nav_settings)) },
+                label = { Text(stringResource(R.string.nav_settings)) },
+              )
+            }
+          }
 
-    Scaffold(
-      modifier = Modifier.fillMaxSize(),
-      snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-      topBar = {
-        if (!isOnStats) {
-          TopAppBar(
-            title = {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                AppBrandHeader()
-                if (serverHostLabel.isNotBlank()) {
-                  Text(
-                    text = "  ·  $serverHostLabel",
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+          Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+          ) {
+            if (session.accessExpired) {
+              AccessExpiredBanner(
+                onReconnect = { navigateToTab(SettingsRoute) },
+                onDismiss = { repository.dismissAccessBanner() },
+                modifier = Modifier
+                  .widthIn(max = 840.dp)
+                  .padding(horizontal = 16.dp, vertical = 6.dp),
+              )
+            }
+            session.kvPropagationWarning?.let { warning ->
+              KvGraceWarningBanner(
+                message = warning,
+                onDismiss = { repository.dismissKvWarning() },
+                modifier = Modifier
+                  .widthIn(max = 840.dp)
+                  .padding(horizontal = 16.dp, vertical = 6.dp),
+              )
+            }
+
+            Box(
+              modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp),
+            ) {
+              NavHost(
+                navController = navController,
+                startDestination = LinksRoute,
+                modifier = Modifier.fillMaxSize(),
+              ) {
+                composable<LinksRoute> {
+                  DashboardScreen(
+                    viewModel = dashboardVm,
+                    serverBaseUrl = session.config.baseUrl,
+                    snackbarHostState = snackbarHostState,
+                    onNavigateToStats = { linkId -> navController.navigate(StatsRoute(linkId)) },
                   )
                 }
-              }
-            },
-            colors = TopAppBarDefaults.topAppBarColors(
-              containerColor = MaterialTheme.colorScheme.background,
-            ),
-          )
-        }
-      },
-      bottomBar = {
-        if (!useRail && !isOnStats) {
-          NavigationBar(
-            containerColor = MaterialTheme.colorScheme.surface,
-          ) {
-            NavigationBarItem(
-              selected = currentDestination?.hasRoute<LinksRoute>() == true,
-              onClick = { navigateToTab(LinksRoute) },
-              icon = {
-                Icon(
-                  imageVector = if (currentDestination?.hasRoute<LinksRoute>() == true) {
-                    Icons.Filled.Link
-                  } else {
-                    Icons.Outlined.Link
-                  },
-                  contentDescription = stringResource(R.string.nav_links),
-                )
-              },
-              label = { Text(stringResource(R.string.nav_links)) },
-              modifier = Modifier.testTag("nav_tab_links"),
-            )
-            NavigationBarItem(
-              selected = currentDestination?.hasRoute<ShareRoute>() == true,
-              onClick = { navigateToTab(ShareRoute) },
-              icon = {
-                Icon(
-                  imageVector = if (currentDestination?.hasRoute<ShareRoute>() == true) {
-                    Icons.Filled.Share
-                  } else {
-                    Icons.Outlined.Share
-                  },
-                  contentDescription = stringResource(R.string.nav_share),
-                )
-              },
-              label = { Text(stringResource(R.string.nav_share)) },
-              modifier = Modifier.testTag("nav_tab_share"),
-            )
-            NavigationBarItem(
-              selected = currentDestination?.hasRoute<SettingsRoute>() == true,
-              onClick = { navigateToTab(SettingsRoute) },
-              icon = {
-                Icon(
-                  imageVector = if (currentDestination?.hasRoute<SettingsRoute>() == true) {
-                    Icons.Filled.Settings
-                  } else {
-                    Icons.Outlined.Settings
-                  },
-                  contentDescription = stringResource(R.string.nav_settings),
-                )
-              },
-              label = { Text(stringResource(R.string.nav_settings)) },
-              modifier = Modifier.testTag("nav_tab_settings"),
-            )
-          }
-        }
-      },
-    ) { innerPadding ->
-      Row(
-        modifier = Modifier
-          .fillMaxSize()
-          .padding(innerPadding)
-          .consumeWindowInsets(innerPadding),
-      ) {
-        if (useRail && !isOnStats) {
-          NavigationRail(
-            modifier = Modifier.fillMaxHeight(),
-            containerColor = MaterialTheme.colorScheme.surface,
-          ) {
-            NavigationRailItem(
-              selected = currentDestination?.hasRoute<LinksRoute>() == true,
-              onClick = { navigateToTab(LinksRoute) },
-              icon = { Icon(Icons.Filled.Link, contentDescription = stringResource(R.string.nav_links)) },
-              label = { Text(stringResource(R.string.nav_links)) },
-            )
-            NavigationRailItem(
-              selected = currentDestination?.hasRoute<ShareRoute>() == true,
-              onClick = { navigateToTab(ShareRoute) },
-              icon = { Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.nav_share)) },
-              label = { Text(stringResource(R.string.nav_share)) },
-            )
-            NavigationRailItem(
-              selected = currentDestination?.hasRoute<SettingsRoute>() == true,
-              onClick = { navigateToTab(SettingsRoute) },
-              icon = { Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.nav_settings)) },
-              label = { Text(stringResource(R.string.nav_settings)) },
-            )
-          }
-        }
-
-        Column(
-          modifier = Modifier.fillMaxSize(),
-          horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-          if (session.accessExpired) {
-            AccessExpiredBanner(
-              onReconnect = { navigateToTab(SettingsRoute) },
-              onDismiss = { repository.dismissAccessBanner() },
-              modifier = Modifier
-                .widthIn(max = 840.dp)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-          }
-          session.kvPropagationWarning?.let { warning ->
-            KvGraceWarningBanner(
-              message = warning,
-              onDismiss = { repository.dismissKvWarning() },
-              modifier = Modifier
-                .widthIn(max = 840.dp)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-          }
-
-          Box(
-            modifier = Modifier
-              .fillMaxSize()
-              .widthIn(max = 840.dp),
-          ) {
-            NavHost(
-              navController = navController,
-              startDestination = LinksRoute,
-              modifier = Modifier.fillMaxSize(),
-            ) {
-              composable<LinksRoute> {
-                DashboardScreen(
-                  viewModel = dashboardVm,
-                  serverBaseUrl = session.config.baseUrl,
-                  snackbarHostState = snackbarHostState,
-                  onNavigateToStats = { linkId -> navController.navigate(StatsRoute(linkId)) },
-                )
-              }
-              composable<ShareRoute> {
-                ShareScreen(
-                  viewModel = shareVm,
-                  serverBaseUrl = session.config.baseUrl,
-                  snackbarHostState = snackbarHostState,
-                  onNavigateToStats = { linkId -> navController.navigate(StatsRoute(linkId)) },
-                )
-              }
-              composable<SettingsRoute> {
-                SettingsScreen(
-                  viewModel = settingsVm,
-                  session = session,
-                  repository = repository,
-                  snackbarHostState = snackbarHostState,
-                )
-              }
-              composable<StatsRoute> { backStackEntry ->
-                val args = backStackEntry.toRoute<StatsRoute>()
-                val statsVm: LinkStatsViewModel = viewModel(
-                  key = "stats_${args.linkId}",
-                  factory = object : ViewModelProvider.Factory {
-                    @Suppress("UNCHECKED_CAST")
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                      return LinkStatsViewModel(args.linkId, repository) as T
-                    }
-                  },
-                )
-                LinkStatsScreen(
-                  viewModel = statsVm,
-                  serverBaseUrl = session.config.baseUrl,
-                  snackbarHostState = snackbarHostState,
-                  onBack = { navController.popBackStack() },
-                )
+                composable<ShareRoute> {
+                  ShareScreen(
+                    viewModel = shareVm,
+                    serverBaseUrl = session.config.baseUrl,
+                    snackbarHostState = snackbarHostState,
+                    onNavigateToStats = { linkId -> navController.navigate(StatsRoute(linkId)) },
+                  )
+                }
+                composable<SettingsRoute> {
+                  SettingsScreen(
+                    viewModel = settingsVm,
+                    session = session,
+                    repository = repository,
+                    snackbarHostState = snackbarHostState,
+                  )
+                }
+                composable<StatsRoute> { backStackEntry ->
+                  val args = backStackEntry.toRoute<StatsRoute>()
+                  val statsVm: LinkStatsViewModel = viewModel(
+                    key = "stats_${args.linkId}",
+                    factory = object : ViewModelProvider.Factory {
+                      @Suppress("UNCHECKED_CAST")
+                      override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        LinkStatsViewModel(args.linkId, repository) as T
+                    },
+                  )
+                  LinkStatsScreen(
+                    viewModel = statsVm,
+                    serverBaseUrl = session.config.baseUrl,
+                    snackbarHostState = snackbarHostState,
+                    onBack = { navController.popBackStack() },
+                  )
+                }
               }
             }
           }

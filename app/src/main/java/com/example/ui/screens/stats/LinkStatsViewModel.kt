@@ -28,10 +28,7 @@ data class LinkStatsUiState(
   val showQrModal: Boolean = false,
 )
 
-class LinkStatsViewModel(
-  private val linkId: String,
-  private val repository: RedirectRepository,
-) : ViewModel() {
+class LinkStatsViewModel(private val linkId: String, private val repository: RedirectRepository) : ViewModel() {
   private val _uiState = MutableStateFlow(LinkStatsUiState())
   val uiState: StateFlow<LinkStatsUiState> = _uiState.asStateFlow()
 

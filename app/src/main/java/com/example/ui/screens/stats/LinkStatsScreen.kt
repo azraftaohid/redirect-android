@@ -407,12 +407,7 @@ fun LinkStatsScreen(
 }
 
 @Composable
-private fun KpiCard(
-  label: String,
-  value: String,
-  modifier: Modifier = Modifier,
-  smallValue: Boolean = false,
-) {
+private fun KpiCard(label: String, value: String, modifier: Modifier = Modifier, smallValue: Boolean = false) {
   Card(
     modifier = modifier,
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -440,11 +435,7 @@ private fun KpiCard(
 }
 
 @Composable
-private fun DimensionBreakdownCard(
-  title: String,
-  rows: List<DimensionRow>,
-  labelFormatter: (String) -> String,
-) {
+private fun DimensionBreakdownCard(title: String, rows: List<DimensionRow>, labelFormatter: (String) -> String) {
   val total = rows.sumOf { it.clicks }.coerceAtLeast(1)
   Card(
     modifier = Modifier.fillMaxWidth(),
