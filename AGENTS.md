@@ -65,6 +65,11 @@ Host rules (shared 4-core aarch64 machine):
   log mentions your directory may belong to another project. It is yours only if the **first** `currentDir=` in
   `~/.gradle/daemon/<ver>/daemon-<pid>.out.log` is your checkout. If in doubt, leave it to idle out.
 - When timing builds, make every edit unique (random token) and treat `FROM-CACHE` runs as non-measurements.
+- **Devices (manual device checks):**
+  - Use only `127.0.0.1:5557` (Android 10, API 29) and `127.0.0.1:5556` (Android 11, API 30). Always pass `adb -s <serial>`.
+  - Android 17 is available at `atlas-1:5517` on request. If it isn't connected, ask the owner to make it available before using it.
+  - **Never use `emulator-5554` or `127.0.0.1:5555`.**
+  - Neither emulator has TalkBack installed (checked 2026-12-10).
 - **Git:** commit on the current branch. Ask before `git push`, `--amend`, `--force`, rebases, or branch deletion.
   Never commit `local.properties`, keystores, or `.env`.
 

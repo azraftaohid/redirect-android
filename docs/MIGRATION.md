@@ -330,15 +330,26 @@ No `security-crypto`, Tink, or `-dontwarn` remains, and R8 passes with an empty 
   - [ ] line mode keeps its current mapping.
 - [ ] Complete every §8 row, with tests named per feature under `app/src/test/java/me/azraftaohid/redirect/`.
 - [ ] `ArchitectureTest`: all of R2–R10 still enabled (done in Step 6).
-- [ ] Release smoke test (manual, on a device, minified build). This needs the owner's device:
-  - [ ] Hand the owner the release APK built by the Full gate (unsigned unless `KEYSTORE_PATH` is set) and this checklist:
+- [ ] Release smoke test (manual, minified build) on the emulators listed in `AGENTS.md` §2:
+      Android 10 (`127.0.0.1:5557`) and Android 11 (`127.0.0.1:5556`).
+  - [ ] Ask the owner to make Android 17 (`atlas-1:5517`) available, and run the test there too if they can.
+  - [ ] Never use `emulator-5554` or `127.0.0.1:5555`.
+  - [ ] An unsigned APK does not install, so sign a **copy** of the Full gate's `app-release-unsigned.apk` with the default debug
+        key: `~/Android/Sdk/build-tools/36.0.0/apksigner sign --ks ~/.android/debug.keystore --ks-key-alias androiddebugkey
+        --ks-pass pass:android --key-pass pass:android --out <scratch>/app-release-debugsigned.apk <unsigned apk>`.
+        This throwaway signature is owner-approved for emulator testing only.
+    - Keep the signed APK outside the repo, and never commit or distribute it.
+    - Never add it to the Gradle signing config.
+    - The minified code under test is identical to the release build; only the signature differs.
+  - [ ] Checklist:
     - sign in;
     - all four routes, including Stats;
     - create, edit, and delete;
     - import and export;
     - a TalkBack pass;
     - a 200% font-scale pass.
-  - [ ] Do not mark Step 7 complete until the owner confirms the results.
+  - [ ] The emulators have no TalkBack, so hand that pass to the owner unless the Android 17 device has it.
+  - [ ] Report the results per device. Do not mark Step 7 complete until the owner confirms them.
 
 **Exit gate:** Full gate + Clean check.
 - No deprecation warnings from §3.1 remain.
