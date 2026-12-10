@@ -16,3 +16,18 @@
 local.properties
 .env
 debug.keystore
+
+# IDE: all of .idea is machine-local (JDK paths, run targets, workspace)
+/.idea/
+
+# Build output in any module (normally relocated to the RAM disk by an init script)
+build/
+
+# Signing material
+*.jks
+*.keystore
+
+# Logs and OS noise
+*.log
+*.hprof
+Thumbs.db
