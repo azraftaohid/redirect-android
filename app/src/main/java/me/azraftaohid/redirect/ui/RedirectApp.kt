@@ -33,8 +33,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -43,9 +45,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -53,10 +55,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.toRoute
 import kotlinx.serialization.Serializable
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.data.repository.RedirectRepository
+import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.util.SharedPayload
 import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.ui.components.AccessExpiredBanner
@@ -85,20 +87,49 @@ data object SettingsRoute
 @Serializable
 data class StatsRoute(val linkId: String)
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * App root. Everything below the auth gate resolves ViewModels from the current session's store, which
+ * [AppViewModel] replaces (and clears) whenever the session epoch changes.
+ *
+ * [repository] is temporary: only [AuthScreen] and [SettingsScreen] still take it.
+ */
 @Composable
 fun RedirectApp(
+  viewModelFactory: ViewModelProvider.Factory,
   repository: RedirectRepository,
   pendingShare: SharedPayload?,
   onConsumePendingShare: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val session by repository.session.collectAsStateWithLifecycle()
+  val appViewModel: AppViewModel = viewModel(factory = viewModelFactory)
+  val uiState by appViewModel.uiState.collectAsStateWithLifecycle()
 
-  LaunchedEffect(Unit) {
-    repository.bootstrapVerify()
+  key(uiState.sessionScope) {
+    CompositionLocalProvider(LocalViewModelStoreOwner provides uiState.sessionScope) {
+      SessionContent(
+        session = uiState.session,
+        viewModelFactory = viewModelFactory,
+        repository = repository,
+        appViewModel = appViewModel,
+        pendingShare = pendingShare,
+        onConsumePendingShare = onConsumePendingShare,
+        modifier = modifier,
+      )
+    }
   }
+}
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SessionContent(
+  session: SessionState,
+  viewModelFactory: ViewModelProvider.Factory,
+  repository: RedirectRepository,
+  appViewModel: AppViewModel,
+  pendingShare: SharedPayload?,
+  onConsumePendingShare: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
   if (session.isBootstrapping) {
     Box(
       modifier = modifier
@@ -122,21 +153,9 @@ fun RedirectApp(
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val vmFactory = remember(repository) {
-      object : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
-          DashboardViewModel::class.java -> DashboardViewModel(repository) as T
-          ShareViewModel::class.java -> ShareViewModel(repository) as T
-          SettingsViewModel::class.java -> SettingsViewModel(repository) as T
-          else -> throw IllegalArgumentException("Unknown ViewModel: ${modelClass.name}")
-        }
-      }
-    }
-
-    val dashboardVm: DashboardViewModel = viewModel(factory = vmFactory)
-    val shareVm: ShareViewModel = viewModel(factory = vmFactory)
-    val settingsVm: SettingsViewModel = viewModel(factory = vmFactory)
+    val dashboardVm: DashboardViewModel = viewModel(factory = viewModelFactory)
+    val shareVm: ShareViewModel = viewModel(factory = viewModelFactory)
+    val settingsVm: SettingsViewModel = viewModel(factory = viewModelFactory)
 
     val currentOnConsumePendingShare by rememberUpdatedState(onConsumePendingShare)
     LaunchedEffect(pendingShare) {
@@ -292,7 +311,7 @@ fun RedirectApp(
             if (session.accessExpired) {
               AccessExpiredBanner(
                 onReconnect = { navigateToTab(SettingsRoute) },
-                onDismiss = { repository.dismissAccessBanner() },
+                onDismiss = appViewModel::dismissAccessBanner,
                 modifier = Modifier
                   .widthIn(max = 840.dp)
                   .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -301,7 +320,7 @@ fun RedirectApp(
             session.kvPropagationWarning?.let { warning ->
               KvGraceWarningBanner(
                 message = warning,
-                onDismiss = { repository.dismissKvWarning() },
+                onDismiss = appViewModel::dismissKvWarning,
                 modifier = Modifier
                   .widthIn(max = 840.dp)
                   .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -342,16 +361,9 @@ fun RedirectApp(
                     snackbarHostState = snackbarHostState,
                   )
                 }
-                composable<StatsRoute> { backStackEntry ->
-                  val args = backStackEntry.toRoute<StatsRoute>()
-                  val statsVm: LinkStatsViewModel = viewModel(
-                    key = "stats_${args.linkId}",
-                    factory = object : ViewModelProvider.Factory {
-                      @Suppress("UNCHECKED_CAST")
-                      override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                        LinkStatsViewModel(args.linkId, repository) as T
-                    },
-                  )
+                composable<StatsRoute> {
+                  // Scoped to the back stack entry, whose store lives inside the session store.
+                  val statsVm: LinkStatsViewModel = viewModel(factory = viewModelFactory)
                   LinkStatsScreen(
                     viewModel = statsVm,
                     serverBaseUrl = session.config.baseUrl,

@@ -1,0 +1,44 @@
+package me.azraftaohid.redirect
+
+import android.content.Context
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.toRoute
+import me.azraftaohid.redirect.data.network.RedirectApiClient
+import me.azraftaohid.redirect.data.repository.RedirectRepository
+import me.azraftaohid.redirect.data.storage.SecurePreferences
+import me.azraftaohid.redirect.ui.AppViewModel
+import me.azraftaohid.redirect.ui.StatsRoute
+import me.azraftaohid.redirect.ui.screens.dashboard.DashboardViewModel
+import me.azraftaohid.redirect.ui.screens.settings.SettingsViewModel
+import me.azraftaohid.redirect.ui.screens.share.ShareViewModel
+import me.azraftaohid.redirect.ui.screens.stats.LinkStatsViewModel
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+
+/**
+ * Process-lifetime object graph. The only place that constructs `data/` implementations.
+ * [httpInterceptor] is the test seam for faking HTTP; production passes `null`.
+ */
+class AppContainer(context: Context, httpInterceptor: Interceptor? = null) {
+  private val appContext: Context = context.applicationContext
+
+  private val okHttpClient: OkHttpClient = RedirectApiClient.defaultOkHttpClient().let { base ->
+    if (httpInterceptor == null) base else base.newBuilder().addInterceptor(httpInterceptor).build()
+  }
+
+  val repository: RedirectRepository = RedirectRepository(
+    prefs = SecurePreferences(appContext),
+    api = RedirectApiClient(okHttpClient),
+  )
+
+  val viewModelFactory: ViewModelProvider.Factory = viewModelFactory {
+    initializer { AppViewModel(repository) }
+    initializer { DashboardViewModel(repository) }
+    initializer { ShareViewModel(repository) }
+    initializer { SettingsViewModel(repository) }
+    initializer { LinkStatsViewModel(createSavedStateHandle().toRoute<StatsRoute>().linkId, repository) }
+  }
+}
