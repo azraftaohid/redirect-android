@@ -47,6 +47,28 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  lint {
+    abortOnError = true
+    checkReleaseBuilds = true
+    checkDependencies = false
+    warningsAsErrors = false
+    error +=
+      setOf(
+        "UnknownIssueId",
+        "HardcodedDebugMode",
+        "ExportedContentProvider",
+        "ExportedReceiver",
+        "ExportedService",
+        "SetJavaScriptEnabled",
+        "TrustAllX509TrustManager",
+        "BadHostnameVerifier",
+        "UnsafeImplicitIntentLaunch",
+        "DataExtractionRules",
+        "UnusedResources",
+        "ObsoleteSdkInt",
+      )
+    disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion")
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

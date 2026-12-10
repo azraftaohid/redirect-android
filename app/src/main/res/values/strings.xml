@@ -26,7 +26,6 @@
     <string name="auth_ping_server">Ping Server to Bootstrap</string>
     <string name="auth_ping_sent">Bootstrap ping sent. Check Cloudflare KV for initial_token.</string>
     <string name="auth_access_expired_banner">Cloudflare Access intercepted the API response. Check your Zero Trust Service Token headers in Settings or reconnect.</string>
-    <string name="auth_kv_grace_warning">Token was saved recently and may still be propagating across Cloudflare KV edge nodes (up to 60s).</string>
 
     <!-- Dashboard / Links -->
     <string name="links_quick_placeholder">https://example.com/very/long/url</string>
@@ -45,7 +44,6 @@
     <string name="links_empty_title">No links yet</string>
     <string name="links_empty_subtitle">Paste a long URL above to create your first short link.</string>
     <string name="links_no_results">No links match your current filters.</string>
-    <string name="links_copied_toast">Copied %1$s</string>
     <string name="links_action_qr">QR Code</string>
     <string name="links_action_stats">View Stats</string>
     <string name="links_action_edit">Edit</string>
@@ -79,7 +77,6 @@
     <string name="form_expiry_clear">Clear</string>
     <string name="form_save">Save Changes</string>
     <string name="form_create">Create Link</string>
-    <string name="form_no_changes">No changes to save</string>
 
     <!-- Stats -->
     <string name="stats_title">Link Analytics</string>
@@ -142,9 +139,5 @@
     <string name="import_conflict_overwrite">Overwrite existing slugs</string>
     <string name="import_select_file">Choose JSON or CSV File</string>
     <string name="import_start">Start Import</string>
-    <string name="import_summary_created">Created</string>
-    <string name="import_summary_updated">Updated</string>
-    <string name="import_summary_skipped">Skipped</string>
-    <string name="import_summary_failed">Failed</string>
     <string name="import_copy_slugs">Copy Slugs</string>
 </resources>

@@ -1,6 +1,0 @@
-{
-  "name": "Redirect",
-  "description": "Native Android client for the self-hosted Redirect URL shortener on Cloudflare Workers.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
