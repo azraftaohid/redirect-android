@@ -2,7 +2,7 @@
 
 > **Scope:** Target architecture and engineering standards for `~/project/redirect-android` only, derived from the verified findings and owner decisions in [AUDIT_REPORT.md](AUDIT_REPORT.md) (§3 findings, §4 decisions, §5 verification log). The backend (`~/project/redirect`) is a fixed, read-only contract.
 > **Design principle:** Proportional engineering. Redirect is a ~12K LOC single-module REST client for a self-hosted URL shortener: no multi-module split, no DI framework, no local database, no speculative abstraction layers. An abstraction exists here only if it has a second implementation (a test fake) or enforces a documented rule.
-> **Revision (2026-12-10):** Applies the owner's follow-up answers (D11–D19), moves the target to an upgraded toolchain, and adopts tiered build gates from `~/agent-playbooks/gradle-gate-speed.md` (§7.0, §11). Every Gradle gate in §7 was run on a scratch copy of this repo with that toolchain: Gradle 9.9.3, AGP 9.5.3, Kotlin 2.5.0, JBR 21, compileSdk 37.1, Robolectric 4.18.1, Linux aarch64. The 2026-12-09 revision synced the blueprint with the corrected audit, applied the §4 decisions, and removed over-engineered items. See Appendix A.
+> **Revision (2026-12-10):** Applies the owner's follow-up answers (D11–D19), moves the target to an upgraded toolchain, and adopts tiered build gates from `~/agent-playbooks/gradle-gate-speed.md` (§7.0, §11). Every Gradle gate in §7 was run on a scratch copy of this repo with that toolchain: Gradle 9.9.3, AGP 9.5.3, Kotlin 2.5.0, JBR 21, compileSdk 37.1, Robolectric 4.18.1, Linux aarch64. A later 2026-12-10 change applies D22: ending a session discards the session's ViewModels at once (§1 decision 4, §5.2). The 2026-12-09 revision synced the blueprint with the corrected audit, applied the §4 decisions, and removed over-engineered items. See Appendix A.
 
 ---
 
@@ -31,6 +31,7 @@
 | D19 | Upgrade early (preferred) | §10 step 1 is the toolchain upgrade, before formatting and refactors |
 | D20 | Install SDK platform `android-37.1` | Done 2026-12-10 (§3.1) |
 | D21 | Keep the lint speed-ups off (`ignoreTestSources`, `checkReleaseBuilds = false`) | §7.0 "Not adopted"; §7.2 block unchanged |
+| D22 | After sign-out (or any session end), the previous session's tokens and links must not stay in memory | §1 decision 4: `epoch` also increments when a session ends, clearing the session `ViewModelStore` immediately; §5.2: `SessionState` is replaced, not copied |
 
 ---
 
@@ -63,7 +64,7 @@ MainActivity (edge-to-edge host; forwards ACTION_SEND once; passes factory into 
 1. **Single module.** Package boundaries are enforced by a JVM test (§2.3), not Gradle modules.
 2. **Manual DI in `AppContainer`.** About 6 singletons and 7 ViewModels. Hilt/Koin/KSP are not used, and the `ksp` plugin is removed. This also fixes the Critical split-brain (`MainActivity.kt:27-30`): one repository and one `OkHttpClient` per process.
 3. **ViewModel creation.** `AppContainer.viewModelFactory` uses `androidx.lifecycle.viewmodel.viewModelFactory { initializer { … } }` (lifecycle 2.11.1). `LinkStatsViewModel` gets `linkId: String` from `createSavedStateHandle().toRoute<StatsRoute>().linkId` inside its initializer. The ViewModel itself takes a plain `String`, so it stays JVM-testable.
-4. **Session-scoped ViewModels.** `AppViewModel` (Activity-scoped) holds a `ViewModelStore` keyed by `SessionState.epoch`. `epoch` increments every time the session becomes authenticated. When the epoch changes, or `AppViewModel.onCleared()` runs, the old store is `clear()`ed. `RedirectApp` provides that store as `LocalViewModelStoreOwner` around `AuthScreen` and the authenticated `NavHost`. Tab ViewModels are requested with that owner. `LinkStatsViewModel` uses its nav entry, whose store also lives inside the session store. Result: the ViewModels survive rotation, and sign-out or sign-in always starts clean. This fixes the stale-data finding, including the token list that never loads.
+4. **Session-scoped ViewModels.** `AppViewModel` (Activity-scoped) holds a `ViewModelStore` keyed by `SessionState.epoch`. `epoch` increments on every session transition: when the session becomes authenticated **and** when it ends (`signOut()` or `endSession()`, §5.2; D22). When the epoch changes, or `AppViewModel.onCleared()` runs, the old store is `clear()`ed. The previous session's ViewModels, with their links, stats, token lists, revealed tokens, and running jobs (including an in-progress import or export), are therefore discarded the moment the session ends, not at the next sign-in. `RedirectApp` provides the current store as `LocalViewModelStoreOwner` around `AuthScreen` and the authenticated `NavHost`, so the signed-out period gets its own store (used by `AuthViewModel`), which is cleared when sign-in succeeds. Tab ViewModels are requested with that owner. `LinkStatsViewModel` uses its nav entry, whose store also lives inside the session store. `rememberNavController()` is called inside the authenticated branch, so the back stack and its route arguments leave memory with it. Result: the ViewModels survive rotation, and sign-out and sign-in both start clean. This fixes the stale-data finding, including the token list that never loads.
 5. **Models stay as they are.** The `@Serializable` data classes in `domain/model/` are shared by `data` and `ui`; there is no DTO/domain/UI mapping layer. Exception types move to `domain/model/ApiErrors.kt` (they are plain Kotlin), so ViewModels can handle them without importing `data/network/`.
 6. **Transfer orchestration lives in `RedirectRepository`.** Export pagination and chunked import move out of `RedirectApiClient` into the repository, which wraps **each chunk** in `runAuthenticated`. There is no separate `TransferCoordinator` class.
 7. **Blocking OkHttp `execute()` stays.** A cancellable `enqueue` wrapper is not required. Idempotent imports (§6.2) remove the only consequence that mattered. It may be added later as a private ~15-line function inside `RedirectApiClient` (not a new file).
@@ -242,13 +243,18 @@ A pure-JVM test, run by `:app:testDebugUnitTest`, that reads `src/main/java/me/a
   - **any other status (429, 5xx, `https_redirect`) or `IOException`** → stay authenticated, set `principal = null` and `connectivityError = message`, and **never clear credentials**.
 - When `principal == null`, `AppViewModel` re-runs `verifyAuth` after the next successful authenticated request. Settings also shows a "Re-verify" action. This fixes the offline-launch token-management lockout.
 
-### 5.2 Session-ending contract (D5)
+### 5.2 Session-ending contract (D5, D11, D22)
 | Trigger | Function | Clears |
 | :--- | :--- | :--- |
 | "Sign Out" button | `signOut()` | `apiToken`, `tokenSetAt`, `cfAccessClientId`, `cfAccessClientSecret` (keeps `baseUrl`) |
 | Revoking the token currently in use (Settings) | `signOut()` | same as above |
 | `401` outside the KV grace window | `endSession(reason)` | `apiToken`, `tokenSetAt` only (keeps Zero Trust headers; they did not cause the 401; D11) |
-Every path increments `epoch` on the next sign-in, which discards all session-scoped ViewModels (§1 decision 4).
+
+Every path, in the same state update:
+- replaces the repository's `SessionState` with a fresh one built from the cleared stored config, never a `copy()` of the old state, so no token, `principal`, or warning survives in it;
+- increments `epoch` immediately, which clears the session `ViewModelStore` and cancels its work (§1 decision 4; D22).
+
+The next sign-in increments `epoch` again.
 
 ### 5.3 Coroutines & state
 - R9 everywhere in `ui/` and `data/repository/`. In particular, the export path must not turn cancellation into `exportStatusMessage`.
@@ -439,9 +445,9 @@ All tests live under `app/src/test/java/me/azraftaohid/redirect/`, named per fea
 | `ArchitectureTest` | JVM | R2–R10 (§2.3) |
 | `domain/*Test` | JVM | Existing validation/parser/importer/stats/transfer tests (moved); slash-date `+HH:MM` offset; `YYYY/MM/DD` always Y/M/D; `nn/nn/YYYY` under both `SlashDateOrder`s; `detectSlashDateOrder` (day > 12, month > 12, both → `null`, neither → `MONTH_FIRST`); client slug assignment (8 chars, unique within the file, stable across retries) |
 | `RedirectApiClientTest` | JVM | Bearer + Zero Trust headers; `client.followRedirects == false`; 3xx same-host `https` → `https_redirect`; other 3xx and HTML → Access/HTML errors; 429 `Retry-After`; error envelope without `details` in the message; `PATCH` explicit `null` |
-| `RedirectRepositoryTest` | JVM + `FakeCredentialStore` | bootstrap: 200 / 401 in & out of grace / 3xx / **429 and 503 keep credentials** / `IOException`; `ensureBootstrapped` once; `signOut` clears token + CF headers, `endSession` keeps CF headers; `wasReset` path; `runAuthenticated` 401; **import: 401 mid-import triggers `endSession`, an interrupted chunk is reported as uncertain, and a retry re-sends the same slugs**; export page cap error |
+| `RedirectRepositoryTest` | JVM + `FakeCredentialStore` | bootstrap: 200 / 401 in & out of grace / 3xx / **429 and 503 keep credentials** / `IOException`; `ensureBootstrapped` once; `signOut` clears token + CF headers, `endSession` keeps CF headers; both increment `epoch` and leave no token or `principal` in `SessionState`; `wasReset` path; `runAuthenticated` 401; **import: 401 mid-import triggers `endSession`, an interrupted chunk is reported as uncertain, and a retry re-sends the same slugs**; export page cap error |
 | `*ViewModelTest` | JVM, `kotlinx-coroutines-test` (`Dispatchers.setMain`) | Dashboard (single-flight fetch, no double fetch, empty-page step-back, buffered events, 200-character search clamp); Stats (job cancellation, error visible with stale data, period revert); Share; Settings (export survives `onCleared` of the screen scope, token list loads when the principal kind changes); Import (off-main transforms, 10 MB cap, cancel/retry idempotency); Auth |
-| `*UiTest` | Robolectric (any host) | Existing screen tests (moved); `ActivityScenario.recreate()` keeps one repository and does not replay `ACTION_SEND`; sign-out → sign-in yields fresh session ViewModels; `http://` warning shown; `assertActionableNodesLabeled()` on every screen (§7.3); `DailyChart` has a content description |
+| `*UiTest` | Robolectric (any host) | Existing screen tests (moved); `ActivityScenario.recreate()` keeps one repository and does not replay `ACTION_SEND`; sign-out and `endSession` clear every session ViewModel immediately (its `onCleared()` runs before `AuthScreen` shows); sign-out → sign-in yields fresh session ViewModels; `http://` warning shown; `assertActionableNodesLabeled()` on every screen (§7.3); `DailyChart` has a content description |
 | `KeystoreCredentialStoreTest` | `androidTest` (device) | Round-trip; corrupted blob → `wasReset = true` and the entry deleted |
 | Release smoke (manual, before each release) | Device, minified build | Sign in, navigate all four routes including Stats (validates R8 + serializable routes), create/edit/delete, import + export; a quick TalkBack pass and a 200% font-scale pass over the four routes (§5.7) |
 
@@ -463,7 +469,7 @@ All tests live under `app/src/test/java/me/azraftaohid/redirect/`, named per fea
 | `MainActivity.kt`, `ui/RedirectApp.kt` | **Restructure** | `RedirectApplication` + `AppContainer`; `AppViewModel` with a session `ViewModelStore`; share guard (§5.4); register `android:name=".RedirectApplication"` in the manifest |
 | `data/storage/SecurePreferences.kt` | **Replace** | `CredentialStore` + `KeystoreCredentialStore` (§4.1); `security-crypto` removed |
 | `data/network/RedirectApiClient.kt` | **Refactor** | Remove `exportAllLinks`/`importLinksChunked` loops (→ repository) and dead `getLink()`; redirect/HTML diagnosis; no `details` in messages; keep blocking `execute()` |
-| `data/repository/RedirectRepository.kt` | **Refactor** | `ensureBootstrapped`, no credential wipe on non-401, `signOut`/`endSession`, `epoch`, per-chunk `runAuthenticated`, export cap error, R9 |
+| `data/repository/RedirectRepository.kt` | **Refactor** | `ensureBootstrapped`, no credential wipe on non-401, `signOut`/`endSession`, `epoch` (incremented on sign-in and on every session end), per-chunk `runAuthenticated`, export cap error, R9 |
 | `ui/screens/auth/AuthScreen.kt` | **Refactor + `AuthViewModel`** | No repository access; saveable form; `http://` warning; the Wrangler hint shows the Dashboard KV path for deployed Workers and labels `--local` as local-dev only (`redirect/README.md:84-86`) |
 | `ui/screens/dashboard/*`, `share/*`, `stats/*` | **Refactor** | §5.3 items; buffered events |
 | `ui/screens/settings/*` | **Split + refactor** | `SettingsViewModel` (session actions, tokens, export) + `ImportViewModel` (§6); all I/O via `DocumentStore`; `SensitiveClipboard` for tokens; no repository parameter; slash-date toggle; A1/A2/A4/A5 |
