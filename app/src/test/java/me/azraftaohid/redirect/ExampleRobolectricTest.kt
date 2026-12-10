@@ -20,11 +20,11 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
-import me.azraftaohid.redirect.data.repository.SessionState
 import me.azraftaohid.redirect.data.storage.SecurePreferences
 import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.model.Principal
 import me.azraftaohid.redirect.domain.model.ServerConfig
+import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.util.QrUtils
 import me.azraftaohid.redirect.ui.components.LinkRowCard
 import me.azraftaohid.redirect.ui.screens.auth.AuthScreen

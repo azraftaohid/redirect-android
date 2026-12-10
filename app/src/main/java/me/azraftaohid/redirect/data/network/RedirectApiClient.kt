@@ -7,12 +7,14 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
+import me.azraftaohid.redirect.domain.model.AccessSessionExpiredException
 import me.azraftaohid.redirect.domain.model.ApiErrorEnvelope
 import me.azraftaohid.redirect.domain.model.CreateLinkRequest
 import me.azraftaohid.redirect.domain.model.CreateTokenRequest
 import me.azraftaohid.redirect.domain.model.CreateTokenResponse
 import me.azraftaohid.redirect.domain.model.DeleteResult
 import me.azraftaohid.redirect.domain.model.ExportedLink
+import me.azraftaohid.redirect.domain.model.ImportChunkException
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
 import me.azraftaohid.redirect.domain.model.ImportLinkInput
 import me.azraftaohid.redirect.domain.model.ImportLinksRequest
@@ -27,6 +29,7 @@ import me.azraftaohid.redirect.domain.model.LinkStatsResponse
 import me.azraftaohid.redirect.domain.model.LinksExportEnvelope
 import me.azraftaohid.redirect.domain.model.PaginatedLinks
 import me.azraftaohid.redirect.domain.model.Principal
+import me.azraftaohid.redirect.domain.model.RedirectApiException
 import me.azraftaohid.redirect.domain.model.RevokeAllTokensResponse
 import me.azraftaohid.redirect.domain.model.RotateInitialTokenResponse
 import me.azraftaohid.redirect.domain.model.ServerConfig
@@ -43,22 +46,6 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-
-class RedirectApiException(val status: Int, val code: String, override val message: String) : Exception(message)
-
-class AccessSessionExpiredException(
-  val status: Int,
-  override val message: String =
-    "Cloudflare Access intercepted the API response. Check your Zero Trust Service Token headers or reconnect.",
-) : Exception(message)
-
-class ImportChunkException(
-  override val message: String,
-  val partialResponse: ImportLinksResponse,
-  val processedCount: Int = partialResponse.summary.total,
-  val isCancelled: Boolean = false,
-  val causeException: Throwable? = null,
-) : Exception(message, causeException)
 
 class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()) {
   private val json = Json {

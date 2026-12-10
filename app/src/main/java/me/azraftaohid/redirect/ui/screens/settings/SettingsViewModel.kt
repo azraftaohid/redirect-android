@@ -14,9 +14,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import me.azraftaohid.redirect.data.network.ImportChunkException
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.domain.model.CreateTokenRequest
+import me.azraftaohid.redirect.domain.model.ImportChunkException
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
 import me.azraftaohid.redirect.domain.model.ImportLinksResponse
 import me.azraftaohid.redirect.domain.model.ImportSummary

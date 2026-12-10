@@ -72,7 +72,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.data.repository.RedirectRepository
-import me.azraftaohid.redirect.data.repository.SessionState
+import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.ui.components.AccessExpiredBanner
 import me.azraftaohid.redirect.ui.components.AppLogoMark
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors

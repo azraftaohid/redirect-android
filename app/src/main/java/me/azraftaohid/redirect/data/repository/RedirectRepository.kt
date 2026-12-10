@@ -4,10 +4,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import me.azraftaohid.redirect.data.network.AccessSessionExpiredException
 import me.azraftaohid.redirect.data.network.RedirectApiClient
-import me.azraftaohid.redirect.data.network.RedirectApiException
 import me.azraftaohid.redirect.data.storage.SecurePreferences
+import me.azraftaohid.redirect.domain.model.AccessSessionExpiredException
 import me.azraftaohid.redirect.domain.model.CreateLinkRequest
 import me.azraftaohid.redirect.domain.model.CreateTokenRequest
 import me.azraftaohid.redirect.domain.model.CreateTokenResponse
@@ -22,23 +21,14 @@ import me.azraftaohid.redirect.domain.model.LinkSortOption
 import me.azraftaohid.redirect.domain.model.LinkStatsResponse
 import me.azraftaohid.redirect.domain.model.PaginatedLinks
 import me.azraftaohid.redirect.domain.model.Principal
+import me.azraftaohid.redirect.domain.model.RedirectApiException
 import me.azraftaohid.redirect.domain.model.RevokeAllTokensResponse
 import me.azraftaohid.redirect.domain.model.RotateInitialTokenResponse
 import me.azraftaohid.redirect.domain.model.ServerConfig
+import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.model.StatusFilter
 import me.azraftaohid.redirect.domain.model.TokenInfo
 import me.azraftaohid.redirect.domain.util.ValidationUtils
-
-data class SessionState(
-  val isBootstrapping: Boolean = true,
-  val isConnecting: Boolean = false,
-  val isAuthenticated: Boolean = false,
-  val config: ServerConfig = ServerConfig(),
-  val principal: Principal? = null,
-  val accessExpired: Boolean = false,
-  val kvPropagationWarning: String? = null,
-  val authError: String? = null,
-)
 
 class RedirectRepository(private val prefs: SecurePreferences, private val api: RedirectApiClient) {
   private val _session = MutableStateFlow(SessionState(config = prefs.loadConfig()))
@@ -53,6 +43,7 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
           isAuthenticated = false,
           config = saved,
           principal = null,
+          epoch = it.epochFor(authenticated = false),
         )
       }
       return
@@ -66,6 +57,7 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
           isBootstrapping = false,
           isAuthenticated = true,
           principal = principal,
+          epoch = it.epochFor(authenticated = true),
           accessExpired = false,
           kvPropagationWarning = null,
           authError = null,
@@ -77,6 +69,7 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
           isBootstrapping = false,
           isAuthenticated = true, // Keep user inside so banner guides fixing Zero Trust
           accessExpired = true,
+          epoch = it.epochFor(authenticated = true),
         )
       }
     } catch (e: RedirectApiException) {
@@ -87,6 +80,7 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
             isAuthenticated = true,
             kvPropagationWarning =
             "Token was saved recently and may still be propagating across Cloudflare KV edge nodes (up to 60s).",
+            epoch = it.epochFor(authenticated = true),
           )
         }
       } else {
@@ -98,6 +92,7 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
             config = prefs.loadConfig(),
             principal = null,
             authError = e.message,
+            epoch = it.epochFor(authenticated = false),
           )
         }
       }
@@ -108,6 +103,7 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
           isBootstrapping = false,
           isAuthenticated = true,
           authError = null,
+          epoch = it.epochFor(authenticated = true),
         )
       }
     }
@@ -149,6 +145,7 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
           isConnecting = false,
           isAuthenticated = true,
           config = candidate,
+          epoch = it.epochFor(authenticated = true),
           principal = principal,
           accessExpired = false,
           kvPropagationWarning = null,
@@ -228,6 +225,7 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
         isBootstrapping = false,
         isAuthenticated = false,
         config = updated,
+        epoch = it.epochFor(authenticated = false),
       )
     }
   }
@@ -268,6 +266,7 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
               isAuthenticated = false,
               config = prefs.loadConfig(),
               authError = "Session expired or token revoked (401 Unauthorized).",
+              epoch = it.epochFor(authenticated = false),
             )
           }
         }
@@ -344,6 +343,11 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
       _linksVersion.update { v -> v + 1 }
     }
   }
+
+  // D22: epoch changes exactly when isAuthenticated flips, in either direction. A session end therefore
+  // yields old + 1, while bootstrap re-runs, warnings, and a repeated 401 after the end keep it unchanged.
+  private fun SessionState.epochFor(authenticated: Boolean): Int =
+    if (authenticated != isAuthenticated) epoch + 1 else epoch
 
   private fun isWithinKvGraceWindow(tokenSetAtMillis: Long): Boolean {
     if (tokenSetAtMillis <= 0L) return false

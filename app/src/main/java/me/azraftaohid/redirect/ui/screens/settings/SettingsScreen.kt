@@ -75,7 +75,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.data.repository.RedirectRepository
-import me.azraftaohid.redirect.data.repository.SessionState
+import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.util.DateUtils
 import me.azraftaohid.redirect.ui.components.StatusPill
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
