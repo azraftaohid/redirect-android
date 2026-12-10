@@ -63,6 +63,7 @@ fun QrCodeModal(
     QrUtils.generateQrBitmap(shortUrl, sizePx = 512)
   }
 
+  val savedSuccessMessage = stringResource(R.string.qr_saved_success)
   val saveLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("image/png"),
   ) { uri ->
@@ -79,7 +80,7 @@ fun QrCodeModal(
         }
         Toast.makeText(
           context,
-          if (saved) context.getString(R.string.qr_saved_success) else "Failed to save QR image",
+          if (saved) savedSuccessMessage else "Failed to save QR image",
           Toast.LENGTH_SHORT,
         ).show()
       }

@@ -474,6 +474,7 @@ fun AuthScreen(
                 }
               }
 
+              val pingSentMessage = stringResource(R.string.auth_ping_sent)
               OutlinedButton(
                 onClick = {
                   scope.launch {
@@ -482,7 +483,7 @@ fun AuthScreen(
                     val res = repository.pingForInitialToken(baseUrl, cfClientId, cfClientSecret)
                     isPinging = false
                     pingStatusMessage = res.fold(
-                      onSuccess = { context.getString(R.string.auth_ping_sent) },
+                      onSuccess = { pingSentMessage },
                       onFailure = { it.message ?: "Ping failed." },
                     )
                   }
