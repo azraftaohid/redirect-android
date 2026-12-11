@@ -28,6 +28,7 @@ import me.azraftaohid.redirect.domain.importer.FieldMappingEntry
 import me.azraftaohid.redirect.domain.importer.FieldMappingMode
 import me.azraftaohid.redirect.domain.importer.ImportTargetField
 import me.azraftaohid.redirect.domain.importer.JsonArrayCandidate
+import me.azraftaohid.redirect.domain.importer.SlashDateOrder
 import me.azraftaohid.redirect.domain.importer.TransformMappedRowsResult
 import me.azraftaohid.redirect.domain.importer.ValidTransformedImportItem
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
@@ -46,6 +47,21 @@ enum class ImportSourceFormat {
   JSON_V1,
   JSON_DYNAMIC,
   CSV,
+}
+
+/** What the `nn/nn/YYYY` values of the mapped date columns say about their order (§6.1). */
+enum class SlashDateDetection {
+  /** No ambiguous slash dates: the toggle is hidden. */
+  NONE,
+
+  /** A part over 12 settles the order. */
+  DETECTED,
+
+  /** No part over 12: month first is preselected, shown as "not detected". */
+  NOT_DETECTED,
+
+  /** Both orders appear: rows that fit neither are reported as invalid dates. */
+  CONFLICTING,
 }
 
 data class ImportDialogState(
@@ -68,6 +84,8 @@ data class ImportDialogState(
   val sourceFields: List<String> = emptyList(),
   val fieldMapping: Map<ImportTargetField, FieldMappingEntry> = emptyMap(),
   val transformedResult: TransformMappedRowsResult? = null,
+  val slashDateOrder: SlashDateOrder = SlashDateOrder.MONTH_FIRST,
+  val slashDateDetection: SlashDateDetection = SlashDateDetection.NONE,
   val parseError: String? = null,
   val conflictMode: ImportConflictMode = ImportConflictMode.SKIP,
   val isImporting: Boolean = false,
@@ -144,6 +162,9 @@ class ImportViewModel(
   /** The transform [ImportDialogState.uploadItems] was assigned from. */
   private var uploadItemsSource: TransformMappedRowsResult? = null
 
+  /** The slash-date order the user picked for this file; `null` keeps the detected one. */
+  private var chosenSlashDateOrder: SlashDateOrder? = null
+
   /** Original row indices that were in flight when the last attempt was interrupted (§6.2 step 4). */
   private var uncertainRows: Set<Int> = emptySet()
 
@@ -184,7 +205,9 @@ class ImportViewModel(
         }
         return@launch
       }
-      val next = withContext(transformDispatcher) { parseImportFile(fileName, text, conflictMode, serverBase) }
+      val next = withContext(transformDispatcher) {
+        parseImportFile(fileName, text, conflictMode, serverBase).retransformed(serverBase, chosenOrder = null)
+      }
       _uiState.update { next.copy(conflictMode = it.conflictMode) }
     }
   }
@@ -198,21 +221,21 @@ class ImportViewModel(
       return
     }
     val serverBase = serverBaseUrl
+    val chosenOrder = chosenSlashDateOrder
     transformInBackground { snap ->
       val target = snap.jsonArrayCandidates.firstOrNull { it.path == snap.selectedArrayPath }
         ?: snap.jsonArrayCandidates.firstOrNull { it.path == "links" }
         ?: snap.jsonArrayCandidates.firstOrNull()
       val rows = target?.items.orEmpty()
-      val bundle = buildMappingForRows(rows, serverBase)
+      val bundle = buildMappingForRows(rows)
       snap.copy(
         isCustomizingV1Mapping = true,
         selectedArrayPath = target?.path.orEmpty(),
         rawRows = rows,
         sourceFields = bundle.sourceFields,
         fieldMapping = bundle.mapping,
-        transformedResult = bundle.transformed,
         parseError = if (rows.isEmpty()) "Selected array is empty." else null,
-      ).cleared()
+      ).cleared().retransformed(serverBase, chosenOrder)
     }
   }
 
@@ -220,15 +243,15 @@ class ImportViewModel(
     val candidate = _uiState.value.jsonArrayCandidates.firstOrNull { it.path == path } ?: return
     if (_uiState.value.isImporting) return
     val serverBase = serverBaseUrl
+    val chosenOrder = chosenSlashDateOrder
     transformInBackground(immediate = { it.copy(selectedArrayPath = path) }) { snap ->
-      val bundle = buildMappingForRows(candidate.items, serverBase)
+      val bundle = buildMappingForRows(candidate.items)
       snap.copy(
         rawRows = candidate.items,
         sourceFields = bundle.sourceFields,
         fieldMapping = bundle.mapping,
-        transformedResult = bundle.transformed,
         parseError = if (candidate.items.isEmpty()) "Selected array \"${candidate.label}\" is empty." else null,
-      ).cleared()
+      ).cleared().retransformed(serverBase, chosenOrder)
     }
   }
 
@@ -236,10 +259,12 @@ class ImportViewModel(
     val imp = _uiState.value
     if (imp.sourceFormat != ImportSourceFormat.CSV || imp.isImporting) return
     val serverBase = serverBaseUrl
+    val chosenOrder = chosenSlashDateOrder
     transformInBackground(
       immediate = { it.copy(csvDelimiterOption = delimiterOption, csvHasHeader = hasHeader) },
     ) { snap ->
-      parseCsv(snap.fileName, snap.rawContent, delimiterOption, hasHeader, snap.conflictMode, serverBase)
+      parseCsv(snap.fileName, snap.rawContent, delimiterOption, hasHeader, snap.conflictMode)
+        .retransformed(serverBase, chosenOrder)
     }
   }
 
@@ -284,11 +309,21 @@ class ImportViewModel(
   private fun applyUpdatedMapping(newMapping: Map<ImportTargetField, FieldMappingEntry>, debounceMs: Long) {
     if (_uiState.value.isImporting) return
     val serverBase = serverBaseUrl
+    val chosenOrder = chosenSlashDateOrder
     transformInBackground(
       debounceMs = debounceMs,
       immediate = { it.copy(fieldMapping = newMapping).cleared() },
-    ) { snap ->
-      snap.copy(transformedResult = DynamicImporter.transformMappedRows(snap.rawRows, snap.fieldMapping, serverBase))
+    ) { snap -> snap.retransformed(serverBase, chosenOrder) }
+  }
+
+  /** The Month/Day/Year vs Day/Month/Year toggle (§6.1): re-runs the transform off the main thread. */
+  fun setSlashDateOrder(order: SlashDateOrder) {
+    val imp = _uiState.value
+    if (imp.isImporting || (imp.slashDateOrder == order && chosenSlashDateOrder == order)) return
+    chosenSlashDateOrder = order
+    val serverBase = serverBaseUrl
+    transformInBackground(immediate = { it.copy(slashDateOrder = order).cleared() }) { snap ->
+      snap.retransformed(serverBase, order)
     }
   }
 
@@ -493,6 +528,7 @@ class ImportViewModel(
     transformJob?.cancel()
     uploadItemsSource = null
     uncertainRows = emptySet()
+    chosenSlashDateOrder = null
     _uiState.value = state
   }
 
@@ -502,7 +538,6 @@ class ImportViewModel(
   private data class MappingBundle(
     val sourceFields: List<String>,
     val mapping: Map<ImportTargetField, FieldMappingEntry>,
-    val transformed: TransformMappedRowsResult,
   )
 
   companion object {
@@ -570,15 +605,38 @@ class ImportViewModel(
       results = (a.results + b.results).sortedBy { it.index },
     )
 
-    private fun buildMappingForRows(
-      rows: List<JsonElement>,
-      serverBaseUrl: String,
-      explicitFields: List<String>? = null,
-    ): MappingBundle {
+    private fun buildMappingForRows(rows: List<JsonElement>, explicitFields: List<String>? = null): MappingBundle {
       val fields = explicitFields ?: DynamicImporter.discoverSourceFields(rows)
-      val mapping = DynamicImporter.autoDetectFieldMapping(fields)
-      val transformed = DynamicImporter.transformMappedRows(rows, mapping, serverBaseUrl)
-      return MappingBundle(fields, mapping, transformed)
+      return MappingBundle(fields, DynamicImporter.autoDetectFieldMapping(fields))
+    }
+
+    /**
+     * Re-runs the mapped transform. The slash-date order is [chosenOrder] when the user picked one, otherwise the
+     * one detected from the mapped date values (§6.1). States without a mapping (errors, the v1 fast path) are
+     * returned unchanged.
+     */
+    private fun ImportDialogState.retransformed(serverBase: String, chosenOrder: SlashDateOrder?): ImportDialogState {
+      if (fieldMapping.isEmpty()) return this
+      val dateValues = DynamicImporter.mappedTimestampValues(rawRows, fieldMapping)
+      val parts = dateValues.mapNotNull(CsvAndTimestampParser::ambiguousSlashDateParts)
+      val detected = CsvAndTimestampParser.detectSlashDateOrder(dateValues)
+      val detection = when {
+        parts.isEmpty() -> SlashDateDetection.NONE
+        detected == null -> SlashDateDetection.CONFLICTING
+        parts.any { (first, second) -> first > 12 || second > 12 } -> SlashDateDetection.DETECTED
+        else -> SlashDateDetection.NOT_DETECTED
+      }
+      val order = chosenOrder ?: detected ?: SlashDateOrder.MONTH_FIRST
+      return copy(
+        slashDateOrder = order,
+        slashDateDetection = detection,
+        transformedResult = DynamicImporter.transformMappedRows(
+          rawRows,
+          fieldMapping,
+          serverBase,
+          slashDateOrder = order,
+        ),
+      )
     }
 
     private fun parseImportFile(
@@ -609,7 +667,7 @@ class ImportViewModel(
       }
 
       if (treatAsCsv) {
-        return parseCsv(fileName, rawText, CsvDelimiterOption.AUTO, hasHeader = true, conflictMode, serverBase)
+        return parseCsv(fileName, rawText, CsvDelimiterOption.AUTO, hasHeader = true, conflictMode)
       }
 
       val root = try {
@@ -654,7 +712,7 @@ class ImportViewModel(
       }
 
       val first = candidates.first()
-      val bundle = buildMappingForRows(first.items, serverBase)
+      val bundle = buildMappingForRows(first.items)
       return ImportDialogState(
         isOpen = true,
         fileName = fileName,
@@ -665,7 +723,6 @@ class ImportViewModel(
         rawRows = first.items,
         sourceFields = bundle.sourceFields,
         fieldMapping = bundle.mapping,
-        transformedResult = bundle.transformed,
         parseError = if (first.items.isEmpty()) "Selected array \"${first.label}\" is empty." else null,
         conflictMode = conflictMode,
       )
@@ -677,7 +734,6 @@ class ImportViewModel(
       delimiterOption: CsvDelimiterOption,
       hasHeader: Boolean,
       conflictMode: ImportConflictMode,
-      serverBase: String,
     ): ImportDialogState =
       when (val res = CsvAndTimestampParser.parseCsvContent(rawText, delimiterOption.charValue, hasHeader)) {
         is CsvParseResult.Error -> ImportDialogState(
@@ -693,7 +749,7 @@ class ImportViewModel(
 
         is CsvParseResult.Success -> {
           val rows = DynamicImporter.csvRowsToJsonElements(res.rows)
-          val bundle = buildMappingForRows(rows, serverBase, explicitFields = res.headers)
+          val bundle = buildMappingForRows(rows, explicitFields = res.headers)
           ImportDialogState(
             isOpen = true,
             fileName = fileName,
@@ -705,7 +761,6 @@ class ImportViewModel(
             rawRows = rows,
             sourceFields = bundle.sourceFields,
             fieldMapping = bundle.mapping,
-            transformedResult = bundle.transformed,
             parseError = null,
             conflictMode = conflictMode,
           )

@@ -74,6 +74,7 @@ import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.importer.CsvDelimiterOption
 import me.azraftaohid.redirect.domain.importer.FieldMappingMode
 import me.azraftaohid.redirect.domain.importer.ImportTargetField
+import me.azraftaohid.redirect.domain.importer.SlashDateOrder
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
@@ -93,6 +94,7 @@ fun ImportLinksDialog(
   onStartImport: () -> Unit,
   onCancelImport: () -> Unit = {},
   onRetryFailedRows: () -> Unit = {},
+  onSlashDateOrderChange: (SlashDateOrder) -> Unit = {},
 ) {
   val semantic = LocalSemanticColors.current
 
@@ -295,6 +297,7 @@ fun ImportLinksDialog(
                     onSelectJsonArrayPath = onSelectJsonArrayPath,
                     onCsvOptionsChange = onCsvOptionsChange,
                   )
+                  SlashDateOrderCard(state = state, onSlashDateOrderChange = onSlashDateOrderChange)
                   StatusAndErrorsBanners(
                     state = state,
                     onRetryFailedRows = onRetryFailedRows,
@@ -346,6 +349,7 @@ fun ImportLinksDialog(
                   onSelectJsonArrayPath = onSelectJsonArrayPath,
                   onCsvOptionsChange = onCsvOptionsChange,
                 )
+                SlashDateOrderCard(state = state, onSlashDateOrderChange = onSlashDateOrderChange)
                 StatusAndErrorsBanners(
                   state = state,
                   onRetryFailedRows = onRetryFailedRows,
@@ -754,6 +758,61 @@ private fun FormatOptionsCard(
           )
         }
       }
+    }
+  }
+}
+
+/** Month/Day/Year vs Day/Month/Year for ambiguous `nn/nn/YYYY` dates (§6.1), preselected by detection. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SlashDateOrderCard(state: ImportDialogState, onSlashDateOrderChange: (SlashDateOrder) -> Unit) {
+  if (!state.isUsingMappingUi || state.slashDateDetection == SlashDateDetection.NONE ||
+    !state.parseError.isNullOrBlank()
+  ) {
+    return
+  }
+  val semantic = LocalSemanticColors.current
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    shape = MaterialTheme.shapes.large,
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("import_slash_date_order"),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text("Slash Dates (nn/nn/YYYY)", style = MaterialTheme.typography.titleSmall)
+      val options = listOf(SlashDateOrder.MONTH_FIRST to "Month/Day/Year", SlashDateOrder.DAY_FIRST to "Day/Month/Year")
+      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        options.forEachIndexed { idx, (order, label) ->
+          SegmentedButton(
+            selected = state.slashDateOrder == order,
+            onClick = { onSlashDateOrderChange(order) },
+            shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
+            enabled = !state.isImporting,
+            modifier = Modifier.testTag("import_slash_date_${order.name.lowercase()}"),
+          ) {
+            Text(label, maxLines = 1)
+          }
+        }
+      }
+      Text(
+        text = when (state.slashDateDetection) {
+          SlashDateDetection.DETECTED -> "Detected from the file."
+          SlashDateDetection.NOT_DETECTED -> "Order not detected: every date fits both. Check one row's date."
+          SlashDateDetection.CONFLICTING -> "The file mixes both orders: rows that fit neither are invalid dates."
+          SlashDateDetection.NONE -> ""
+        } + " YYYY/MM/DD dates are always read as year/month/day.",
+        style = MaterialTheme.typography.bodySmall,
+        color = if (state.slashDateDetection == SlashDateDetection.CONFLICTING) {
+          semantic.warningText
+        } else {
+          MaterialTheme.colorScheme.onSurfaceVariant
+        },
+      )
     }
   }
 }

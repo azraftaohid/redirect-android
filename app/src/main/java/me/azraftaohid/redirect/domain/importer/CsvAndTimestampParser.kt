@@ -16,6 +16,12 @@ enum class CsvDelimiterOption(val charValue: Char?, val label: String) {
   TAB('\t', "Tab (\\t)"),
 }
 
+/** How an ambiguous `nn/nn/YYYY` date is read (D16). `YYYY/MM/DD` is always year/month/day. */
+enum class SlashDateOrder {
+  MONTH_FIRST,
+  DAY_FIRST,
+}
+
 sealed interface CsvParseResult {
   data class Success(val delimiter: Char, val headers: List<String>, val rows: List<Map<String, String>>) :
     CsvParseResult
@@ -47,6 +53,33 @@ object CsvAndTimestampParser {
       RegexOption.IGNORE_CASE,
     )
   private val FOUR_DIGIT_YEAR_REGEX = Regex("\\b(?:19\\d\\d|2\\d{3})\\b")
+
+  /** The two leading parts of an ambiguous `nn/nn/YYYY[ time]` value, or `null` for any other value. */
+  fun ambiguousSlashDateParts(value: String): Pair<Int, Int>? {
+    val m = SLASH_DATETIME_REGEX.matchEntire(value.trim()) ?: return null
+    if (m.groupValues[4].isEmpty()) return null
+    return m.groupValues[4].toInt() to m.groupValues[5].toInt()
+  }
+
+  /**
+   * Preselects the order for the `nn/nn/YYYY` values among [values] (§6.1): a first part over 12 means day first,
+   * a second part over 12 means month first, both mean the file mixes orders (`null`: those rows are invalid
+   * dates either way), and neither keeps month first.
+   */
+  fun detectSlashDateOrder(values: List<String>): SlashDateOrder? {
+    var firstOver12 = false
+    var secondOver12 = false
+    for (value in values) {
+      val (first, second) = ambiguousSlashDateParts(value) ?: continue
+      if (first > 12) firstOver12 = true
+      if (second > 12) secondOver12 = true
+    }
+    return when {
+      firstOver12 && secondOver12 -> null
+      firstOver12 -> SlashDateOrder.DAY_FIRST
+      else -> SlashDateOrder.MONTH_FIRST
+    }
+  }
 
   fun stripBom(text: String): String = if (text.isNotEmpty() && text[0] == '\uFEFF') text.substring(1) else text
 
@@ -261,7 +294,18 @@ object CsvAndTimestampParser {
     }
   }
 
-  fun parseImportTimestamp(raw: Any?): Result<String?> {
+  /** Milliseconds east of UTC for `Z`, `GMT`, `UTC`, `+HH:MM`, `-HHMM`, or blank (UTC). */
+  private fun utcOffsetMillis(zone: String): Long {
+    val tz = zone.uppercase(Locale.US)
+    if (tz.isEmpty() || tz == "Z" || tz == "GMT" || tz == "UTC") return 0L
+    val sign = if (tz[0] == '-') -1L else 1L
+    val digits = tz.substring(1).replace(":", "")
+    val hours = digits.substring(0, 2).toIntOrNull() ?: 0
+    val minutes = digits.substring(2, 4).toIntOrNull() ?: 0
+    return sign * ((hours * 60L) + minutes) * 60_000L
+  }
+
+  fun parseImportTimestamp(raw: Any?, slashDateOrder: SlashDateOrder = SlashDateOrder.MONTH_FIRST): Result<String?> {
     if (raw == null) return Result.success(null)
     if (raw is String && raw.trim().isEmpty()) return Result.success(null)
 
@@ -355,16 +399,7 @@ object CsvAndTimestampParser {
         sec,
         ms,
       ) ?: return Result.failure(IllegalArgumentException("Invalid timestamp \"${trimmed.take(64)}\"."))
-      val tz = m.groupValues[8].uppercase(Locale.US)
-      val offsetMs = if (tz == "Z") {
-        0L
-      } else {
-        val sign = if (tz[0] == '-') -1L else 1L
-        val digits = tz.substring(1).replace(":", "")
-        val offHours = digits.substring(0, 2).toIntOrNull() ?: 0
-        val offMins = digits.substring(2, 4).toIntOrNull() ?: 0
-        sign * ((offHours * 60L) + offMins) * 60_000L
-      }
+      val offsetMs = utcOffsetMillis(m.groupValues[8])
       val finalMillis = baseUtc - offsetMs
       if (!isValidYearRange(finalMillis)) {
         return Result.failure(IllegalArgumentException("Invalid timestamp \"${trimmed.take(64)}\"."))
@@ -373,15 +408,33 @@ object CsvAndTimestampParser {
     }
 
     SLASH_DATETIME_REGEX.matchEntire(trimmed)?.let { m ->
-      val y = (m.groupValues[1].ifEmpty { m.groupValues[6] }).toInt()
-      val mo = (m.groupValues[2].ifEmpty { m.groupValues[4] }).toInt()
-      val da = (m.groupValues[3].ifEmpty { m.groupValues[5] }).toInt()
+      val yearFirst = m.groupValues[1].isNotEmpty()
+      val y: Int
+      val mo: Int
+      val da: Int
+      if (yearFirst) {
+        // YYYY/MM/DD is always year/month/day, whatever the toggle says.
+        y = m.groupValues[1].toInt()
+        mo = m.groupValues[2].toInt()
+        da = m.groupValues[3].toInt()
+      } else {
+        val first = m.groupValues[4].toInt()
+        val second = m.groupValues[5].toInt()
+        y = m.groupValues[6].toInt()
+        mo = if (slashDateOrder == SlashDateOrder.DAY_FIRST) second else first
+        da = if (slashDateOrder == SlashDateOrder.DAY_FIRST) first else second
+      }
       val h = m.groupValues[7].ifEmpty { "0" }.toInt()
       val mi = m.groupValues[8].ifEmpty { "0" }.toInt()
       val se = m.groupValues[9].ifEmpty { "0" }.toInt()
       val baseMillis = buildValidatedUtcMillis(y, mo, da, h, mi, se)
         ?: return Result.failure(IllegalArgumentException("Invalid calendar date \"${trimmed.take(64)}\"."))
-      return Result.success(DateUtils.formatIsoUtc(baseMillis))
+      val offsetMs = utcOffsetMillis(m.groupValues[10])
+      val finalMillis = baseMillis - offsetMs
+      if (!isValidYearRange(finalMillis)) {
+        return Result.failure(IllegalArgumentException("Invalid timestamp \"${trimmed.take(64)}\"."))
+      }
+      return Result.success(DateUtils.formatIsoUtc(finalMillis))
     }
 
     if (MONTH_NAME_REGEX.containsMatchIn(trimmed) && FOUR_DIGIT_YEAR_REGEX.containsMatchIn(trimmed)) {

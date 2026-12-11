@@ -32,10 +32,35 @@ enum class ImportTargetField(
   TAGS("tags", "Tags", false, true, "Array or comma/semicolon/pipe-separated tags (max 10)."),
   IS_ACTIVE("isActive", "Active", false, true, "Boolean flag (true/false, 1/0, yes/no). Defaults to true."),
   FORWARD_QUERY("forwardQuery", "Forward Query", false, true, "Forward incoming query params. Defaults to true."),
-  EXPIRES_AT("expiresAt", "Expires At", false, true, "Date string (ISO/SQL) or epoch timestamp (s/ms)."),
-  CREATED_AT("createdAt", "Created At", false, true, "Creation date or epoch timestamp (applied on insert)."),
-  UPDATED_AT("updatedAt", "Updated At", false, true, "Update date or epoch timestamp (applied on insert)."),
+  EXPIRES_AT(
+    "expiresAt",
+    "Expires At",
+    false,
+    true,
+    "Date (prefer YYYY-MM-DD or YYYY/MM/DD), ISO/SQL datetime, or epoch timestamp (s/ms).",
+  ),
+  CREATED_AT(
+    "createdAt",
+    "Created At",
+    false,
+    true,
+    "Creation date (prefer YYYY/MM/DD) or epoch timestamp (applied on insert).",
+  ),
+  UPDATED_AT(
+    "updatedAt",
+    "Updated At",
+    false,
+    true,
+    "Update date (prefer YYYY/MM/DD) or epoch timestamp (applied on insert).",
+  ),
 }
+
+/** The mapped fields whose values are parsed as timestamps (and may hold ambiguous slash dates). */
+private val TIMESTAMP_FIELDS: List<ImportTargetField> = listOf(
+  ImportTargetField.EXPIRES_AT,
+  ImportTargetField.CREATED_AT,
+  ImportTargetField.UPDATED_AT,
+)
 
 enum class FieldMappingMode { OMIT, FIELD, CONSTANT }
 
@@ -512,12 +537,13 @@ object DynamicImporter {
     row: JsonElement,
     mapping: Map<ImportTargetField, FieldMappingEntry>,
     field: ImportTargetField,
+    slashDateOrder: SlashDateOrder,
   ): Result<String?> {
     val entry = mapping[field]
     if (entry == null || entry.mode == FieldMappingMode.OMIT) return Result.success(null)
     val rawTs = jsonElementToPrimitiveAny(resolveRawValue(row, entry)) ?: return Result.success(null)
     if (rawTs is String && rawTs.isBlank()) return Result.success(null)
-    return CsvAndTimestampParser.parseImportTimestamp(rawTs).fold(
+    return CsvAndTimestampParser.parseImportTimestamp(rawTs, slashDateOrder).fold(
       onSuccess = { Result.success(it) },
       onFailure = { Result.failure(IllegalArgumentException("${field.key}: ${it.message}")) },
     )
@@ -625,11 +651,27 @@ object DynamicImporter {
     return Result.success(normalized)
   }
 
+  /** The string values the [mapping] feeds into [TIMESTAMP_FIELDS], for slash-date order detection (§6.1). */
+  fun mappedTimestampValues(rows: List<JsonElement>, mapping: Map<ImportTargetField, FieldMappingEntry>): List<String> =
+    TIMESTAMP_FIELDS.flatMap { field ->
+      val entry = mapping[field]
+      when (entry?.mode) {
+        FieldMappingMode.CONSTANT -> listOf(entry.constantValue)
+
+        FieldMappingMode.FIELD -> rows.mapNotNull { row ->
+          jsonElementToPrimitiveAny(resolveRawValue(row, entry)) as? String
+        }
+
+        FieldMappingMode.OMIT, null -> emptyList()
+      }
+    }
+
   fun transformMappedRows(
     rows: List<JsonElement>,
     mapping: Map<ImportTargetField, FieldMappingEntry>,
     serverBaseUrl: String? = null,
     previewLimit: Int = 3,
+    slashDateOrder: SlashDateOrder = SlashDateOrder.MONTH_FIRST,
   ): TransformMappedRowsResult {
     val serverHost = serverBaseUrl?.takeIf { it.isNotBlank() }?.let(ValidationUtils::extractHostname)
     val validItems = mutableListOf<ValidTransformedImportItem>()
@@ -758,7 +800,7 @@ object DynamicImporter {
       // 7. Timestamps (deduplicated via resolveMappedTimestamp)
       var validExpiresAt: String? = null
       if (rowErrorMessage == null) {
-        resolveMappedTimestamp(row, mapping, ImportTargetField.EXPIRES_AT).fold(
+        resolveMappedTimestamp(row, mapping, ImportTargetField.EXPIRES_AT, slashDateOrder).fold(
           onSuccess = { validExpiresAt = it },
           onFailure = { rowErrorMessage = it.message },
         )
@@ -766,7 +808,7 @@ object DynamicImporter {
 
       var validCreatedAt: String? = null
       if (rowErrorMessage == null) {
-        resolveMappedTimestamp(row, mapping, ImportTargetField.CREATED_AT).fold(
+        resolveMappedTimestamp(row, mapping, ImportTargetField.CREATED_AT, slashDateOrder).fold(
           onSuccess = { validCreatedAt = it },
           onFailure = { rowErrorMessage = it.message },
         )
@@ -774,7 +816,7 @@ object DynamicImporter {
 
       var validUpdatedAt: String? = null
       if (rowErrorMessage == null) {
-        resolveMappedTimestamp(row, mapping, ImportTargetField.UPDATED_AT).fold(
+        resolveMappedTimestamp(row, mapping, ImportTargetField.UPDATED_AT, slashDateOrder).fold(
           onSuccess = { validUpdatedAt = it },
           onFailure = { rowErrorMessage = it.message },
         )

@@ -11,6 +11,7 @@ import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.domain.importer.FieldMappingMode
 import me.azraftaohid.redirect.domain.importer.ImportTargetField
+import me.azraftaohid.redirect.domain.importer.SlashDateOrder
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
 import me.azraftaohid.redirect.domain.model.ImportInterruptedException
 import me.azraftaohid.redirect.domain.model.ImportLinkInput
@@ -145,6 +146,55 @@ class ImportViewModelTest {
     vm.settle()
     assertEquals(listOf(null, null), vm.uiState.value.transformedResult!!.validItems.map { it.link.title })
     assertEquals(FieldMappingMode.OMIT, vm.uiState.value.fieldMapping[ImportTargetField.TITLE]?.mode)
+  }
+
+  // --- slash dates (§6.1) ---
+
+  @Test
+  fun slashDates_arePreselectedByDetection_andTheToggleRerunsTheTransform() {
+    val vm = importViewModel(signedInRepository())
+    vm.load("url,expires\nhttps://example.com/a,25/12/2030\nhttps://example.com/b,01/02/2030")
+    var state = vm.uiState.value
+    assertEquals(SlashDateDetection.DETECTED, state.slashDateDetection)
+    assertEquals(SlashDateOrder.DAY_FIRST, state.slashDateOrder)
+    assertEquals(
+      listOf("2030-12-25T00:00:00.000Z", "2030-02-01T00:00:00.000Z"),
+      state.transformedResult!!.validItems.map { it.link.expiresAt },
+    )
+
+    vm.setSlashDateOrder(SlashDateOrder.MONTH_FIRST)
+    assertTrue(vm.uiState.value.isTransforming)
+    scheduler.advanceUntilIdle()
+    assertTrue("the transform must not run on the main dispatcher", vm.uiState.value.isTransforming)
+    vm.settle()
+    state = vm.uiState.value
+    assertEquals(SlashDateOrder.MONTH_FIRST, state.slashDateOrder)
+    assertEquals(listOf("2030-01-02T00:00:00.000Z"), state.transformedResult!!.validItems.map { it.link.expiresAt })
+    assertEquals("25/12/2030 has no month 25", 1, state.transformedResult!!.clientErrors.size)
+
+    // The user's choice survives a mapping edit.
+    vm.updateFieldMode(ImportTargetField.TITLE, FieldMappingMode.OMIT)
+    vm.settle()
+    assertEquals(SlashDateOrder.MONTH_FIRST, vm.uiState.value.slashDateOrder)
+  }
+
+  @Test
+  fun slashDates_notDetected_conflicting_orAbsent() {
+    val vm = importViewModel(signedInRepository())
+    vm.load("url,expires\nhttps://example.com/a,01/02/2030")
+    assertEquals(SlashDateDetection.NOT_DETECTED, vm.uiState.value.slashDateDetection)
+    assertEquals(SlashDateOrder.MONTH_FIRST, vm.uiState.value.slashDateOrder)
+
+    vm.load("url,expires\nhttps://example.com/a,25/12/2030\nhttps://example.com/b,12/25/2030")
+    assertEquals(SlashDateDetection.CONFLICTING, vm.uiState.value.slashDateDetection)
+    assertEquals(1, vm.uiState.value.transformedResult!!.clientErrors.size)
+
+    vm.load("url,expires\nhttps://example.com/a,2030/12/25")
+    assertEquals(SlashDateDetection.NONE, vm.uiState.value.slashDateDetection)
+    assertEquals(
+      listOf("2030-12-25T00:00:00.000Z"),
+      vm.uiState.value.transformedResult!!.validItems.map { it.link.expiresAt },
+    )
   }
 
   // --- idempotent import (§6.2) ---
