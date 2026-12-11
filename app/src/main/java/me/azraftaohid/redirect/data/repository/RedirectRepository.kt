@@ -19,12 +19,15 @@ import me.azraftaohid.redirect.domain.model.CreateTokenResponse
 import me.azraftaohid.redirect.domain.model.DeleteResult
 import me.azraftaohid.redirect.domain.model.ExportedLink
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
+import me.azraftaohid.redirect.domain.model.ImportInterruptedException
 import me.azraftaohid.redirect.domain.model.ImportLinkInput
 import me.azraftaohid.redirect.domain.model.ImportLinksResponse
+import me.azraftaohid.redirect.domain.model.ImportSummary
 import me.azraftaohid.redirect.domain.model.LinkPatch
 import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.model.LinkSortOption
 import me.azraftaohid.redirect.domain.model.LinkStatsResponse
+import me.azraftaohid.redirect.domain.model.LinksExportEnvelope
 import me.azraftaohid.redirect.domain.model.PaginatedLinks
 import me.azraftaohid.redirect.domain.model.PendingImport
 import me.azraftaohid.redirect.domain.model.Principal
@@ -37,6 +40,8 @@ import me.azraftaohid.redirect.domain.model.StatusFilter
 import me.azraftaohid.redirect.domain.model.TokenInfo
 import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.domain.util.runSuspendCatching
+import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Owns the session and every rule about it (R12). Credentials are read and written only here, on [Dispatchers.IO].
@@ -415,20 +420,130 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
     rotated
   }
 
-  suspend fun exportAllLinks(onPageFetched: (Int) -> Unit = {}): Pair<List<ExportedLink>, String> =
-    runAuthenticated { cfg ->
-      api.exportAllLinks(cfg, onPageFetched)
+  /**
+   * Follows the export cursor, one [runAuthenticated] call per page. Fails rather than return a truncated export:
+   * past [MAX_EXPORT_PAGES] pages with "Export exceeds 100,000 links".
+   */
+  suspend fun exportAll(onPageFetched: (fetched: Int) -> Unit = {}): LinksExportEnvelope {
+    val links = mutableListOf<ExportedLink>()
+    var exportedAt = ""
+    var cursor: String? = null
+    repeat(MAX_EXPORT_PAGES) {
+      val page = runAuthenticated { cfg -> api.exportLinksPage(cfg, cursor) }
+      if (exportedAt.isEmpty()) exportedAt = page.exportedAt
+      links += page.links
+      onPageFetched(links.size)
+      if (page.pagination?.hasMore != true) {
+        return LinksExportEnvelope(exportedAt = exportedAt, count = links.size, links = links)
+      }
+      cursor = page.pagination.nextCursor?.takeIf { it.isNotBlank() }
+        ?: throw IOException("The server reported more links but no cursor. Export stopped.")
     }
-
-  suspend fun importLinksChunked(
-    links: List<ImportLinkInput>,
-    onConflict: ImportConflictMode,
-    onProgress: (Int, Int) -> Unit,
-  ): ImportLinksResponse = runAuthenticated { cfg ->
-    api.importLinksChunked(cfg, links, onConflict, onProgress).also {
-      _linksVersion.update { v -> v + 1 }
-    }
+    throw IllegalStateException(EXPORT_TOO_LARGE_MESSAGE)
   }
+
+  /**
+   * Imports [items] in chunks of [ValidationUtils.IMPORT_CHUNK_SIZE], each in its own [runAuthenticated] call.
+   * [items] must already carry their final slugs: a retry re-sends the same list, never fresh slugs (§6.2).
+   * Any interruption, including cancellation, throws [ImportInterruptedException]. Only a `401` that ends the
+   * session also records a [PendingImport] (D23).
+   */
+  suspend fun importLinks(
+    items: List<ImportLinkInput>,
+    onConflict: ImportConflictMode,
+    onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+  ): ImportLinksResponse = runImport(
+    baseUrl = _session.value.config.baseUrl,
+    items = items,
+    onConflict = onConflict,
+    startIndex = 0,
+    initial = ImportLinksResponse(version = 1, onConflict = onConflict.apiValue),
+    onProgress = onProgress,
+  )
+
+  /**
+   * Continues the [pendingImport] from its uncertain chunk, with the same slugs, and returns the full report merged
+   * with its partial one. Clears the record on completion. Must run in a session on the record's server.
+   */
+  suspend fun resumePendingImport(onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> }): ImportLinksResponse {
+    val pending = checkNotNull(_pendingImport.value) { "No interrupted import to resume." }
+    check(pending.baseUrl == _session.value.config.baseUrl) { "The interrupted import belongs to another server." }
+    val report = runImport(
+      baseUrl = pending.baseUrl,
+      items = pending.items,
+      onConflict = pending.onConflict,
+      startIndex = pending.uncertainChunk.first,
+      initial = pending.partial,
+      onProgress = onProgress,
+    )
+    _pendingImport.value = null
+    return report
+  }
+
+  private suspend fun runImport(
+    baseUrl: String,
+    items: List<ImportLinkInput>,
+    onConflict: ImportConflictMode,
+    startIndex: Int,
+    initial: ImportLinksResponse,
+    onProgress: (processed: Int, total: Int) -> Unit,
+  ): ImportLinksResponse {
+    var report = initial
+    var offset = startIndex
+    try {
+      while (offset < items.size) {
+        val chunk = offset until minOf(offset + ValidationUtils.IMPORT_CHUNK_SIZE, items.size)
+        val confirmed = report
+        val result = try {
+          runSuspendCatching {
+            runAuthenticated(
+              beforeSessionEnd = {
+                _pendingImport.value = PendingImport(baseUrl, items, onConflict, chunk.first, chunk, confirmed)
+              },
+            ) { cfg -> api.importChunk(cfg, items.subList(chunk.first, chunk.last + 1), onConflict) }
+          }
+        } catch (e: CancellationException) {
+          throw ImportInterruptedException(
+            "Import cancelled after ${chunk.first} of ${items.size} links.",
+            confirmed,
+            chunk.first,
+            chunk,
+            e,
+          )
+        }
+        val response = result.getOrElse { e ->
+          throw ImportInterruptedException(
+            e.message ?: "Import failed at row ${chunk.first + 1}.",
+            confirmed,
+            chunk.first,
+            chunk,
+            e,
+          )
+        }
+        report = report.plusChunk(response, offset = chunk.first, processed = chunk.last + 1)
+        offset = chunk.last + 1
+        onProgress(offset, items.size)
+      }
+    } finally {
+      if (offset > startIndex) _linksVersion.update { v -> v + 1 }
+    }
+    return report
+  }
+
+  private fun ImportLinksResponse.plusChunk(chunk: ImportLinksResponse, offset: Int, processed: Int) = copy(
+    summary = ImportSummary(
+      total = processed,
+      created = summary.created + chunk.summary.created,
+      updated = summary.updated + chunk.summary.updated,
+      skipped = summary.skipped + chunk.summary.skipped,
+      failed = summary.failed + chunk.summary.failed,
+    ),
+    skippedSlugs = skippedSlugs + chunk.skippedSlugs,
+    createdSlugs = createdSlugs + chunk.createdSlugs,
+    updatedSlugs = updatedSlugs + chunk.updatedSlugs,
+    errors = errors + chunk.errors.map { it.copy(index = it.index + offset) },
+    results = results + chunk.results.map { it.copy(index = it.index + offset) },
+  )
 
   // D22: a sign-in changes epoch only when isAuthenticated actually flips, so bootstrap re-runs and warnings keep
   // it. A session end always yields old + 1 (replaceSession).
@@ -445,6 +560,10 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
     const val CREDENTIALS_RESET_MESSAGE = "Stored credentials could not be read. Sign in again."
     const val KV_PROPAGATION_WARNING =
       "Token was saved recently and may still be propagating across Cloudflare KV edge nodes (up to 60s)."
+    const val EXPORT_TOO_LARGE_MESSAGE = "Export exceeds 100,000 links"
     private const val CONNECTIVITY_FALLBACK_MESSAGE = "Could not reach the server."
+
+    /** 200 pages of [ValidationUtils.EXPORT_DEFAULT_LIMIT] (500) links: 100,000. */
+    const val MAX_EXPORT_PAGES = 200
   }
 }

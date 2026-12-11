@@ -16,8 +16,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.domain.model.CreateTokenRequest
-import me.azraftaohid.redirect.domain.model.ImportChunkException
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
+import me.azraftaohid.redirect.domain.model.ImportInterruptedException
 import me.azraftaohid.redirect.domain.model.ImportLinksResponse
 import me.azraftaohid.redirect.domain.model.ImportSummary
 import me.azraftaohid.redirect.domain.model.TokenInfo
@@ -32,6 +32,9 @@ import me.azraftaohid.redirect.domain.util.JsonArrayCandidate
 import me.azraftaohid.redirect.domain.util.TransferUtils
 import me.azraftaohid.redirect.domain.util.TransformMappedRowsResult
 import me.azraftaohid.redirect.domain.util.ValidTransformedImportItem
+import me.azraftaohid.redirect.domain.util.ValidationUtils
+import me.azraftaohid.redirect.domain.util.runSuspendCatching
+import kotlin.coroutines.cancellation.CancellationException
 
 data class RevealedToken(val title: String, val token: String, val preview: String)
 
@@ -68,6 +71,11 @@ data class ImportDialogState(
   val importError: String? = null,
   val result: ImportLinksResponse? = null,
   val remainingRetryItems: List<ValidTransformedImportItem> = emptyList(),
+  /**
+   * The valid rows as uploaded, each with its final slug (client-assigned when the file had none). The only
+   * source for the first run and every retry, so a retry never sends fresh slugs (§6.2).
+   */
+  val uploadItems: List<ValidTransformedImportItem> = emptyList(),
 ) {
   val isUsingMappingUi: Boolean
     get() = sourceFormat == ImportSourceFormat.CSV ||
@@ -126,6 +134,9 @@ class SettingsViewModel(private val repository: RedirectRepository) : ViewModel(
   }
   private var constantDebounceJob: Job? = null
   private var activeImportJob: Job? = null
+
+  /** The transform [ImportDialogState.uploadItems] was assigned from. */
+  private var uploadItemsSource: TransformMappedRowsResult? = null
 
   fun loadTokensIfNeeded(canManageTokens: Boolean = true) {
     if (!canManageTokens) {
@@ -337,27 +348,28 @@ class SettingsViewModel(private val repository: RedirectRepository) : ViewModel(
 
   suspend fun buildExportJsonString(): Result<String> {
     _uiState.update { it.copy(isExporting = true, exportStatusMessage = "Fetching links…") }
-    return try {
-      val (links, exportedAt) = repository.exportAllLinks { fetched ->
-        _uiState.update { it.copy(exportStatusMessage = "Fetched $fetched links…") }
+    val result = try {
+      runSuspendCatching {
+        val export = repository.exportAll { fetched ->
+          _uiState.update { it.copy(exportStatusMessage = "Fetched $fetched links…") }
+        }
+        TransferUtils.buildExportJson(export.links, export.exportedAt) to export.links.size
       }
-      val jsonText = TransferUtils.buildExportJson(links, exportedAt)
-      _uiState.update {
-        it.copy(
-          isExporting = false,
-          exportStatusMessage = "Exported ${links.size} links.",
-        )
-      }
-      Result.success(jsonText)
-    } catch (e: Exception) {
-      _uiState.update {
-        it.copy(
-          isExporting = false,
-          exportStatusMessage = e.message ?: "Export failed.",
-        )
-      }
-      Result.failure(e)
+    } catch (e: CancellationException) {
+      // Cancellation is not an export failure: no status message (§5.3).
+      _uiState.update { it.copy(isExporting = false, exportStatusMessage = null) }
+      throw e
     }
+    _uiState.update {
+      it.copy(
+        isExporting = false,
+        exportStatusMessage = result.fold(
+          onSuccess = { (_, count) -> "Exported $count links." },
+          onFailure = { e -> e.message ?: "Export failed." },
+        ),
+      )
+    }
+    return result.map { (json, _) -> json }
   }
 
   fun openImportDialog() {
@@ -738,8 +750,17 @@ class SettingsViewModel(private val repository: RedirectRepository) : ViewModel(
     val activeTransform = imp.activeTransformResult ?: return
     if (activeTransform.validItems.isEmpty()) return
 
+    // Assign slugs once per transform: starting again after an interruption re-sends the same slugs.
+    val uploadItems = if (uploadItemsSource === activeTransform && imp.uploadItems.isNotEmpty()) {
+      imp.uploadItems
+    } else {
+      assignClientSlugs(activeTransform.validItems)
+    }
+    uploadItemsSource = activeTransform
+    _uiState.update { it.copy(importState = it.importState.copy(uploadItems = uploadItems)) }
+
     executeImportItems(
-      itemsToSubmit = activeTransform.validItems,
+      itemsToSubmit = uploadItems,
       clientErrors = activeTransform.clientErrors,
       clientFailedResults = activeTransform.clientFailedResults,
       totalRows = imp.totalSourceRowCount,
@@ -789,8 +810,8 @@ class SettingsViewModel(private val repository: RedirectRepository) : ViewModel(
         )
       }
       try {
-        val serverResult = repository.importLinksChunked(
-          links = links,
+        val serverResult = repository.importLinks(
+          items = links,
           onConflict = conflictMode,
           onProgress = { processed, total ->
             _uiState.update {
@@ -825,8 +846,9 @@ class SettingsViewModel(private val repository: RedirectRepository) : ViewModel(
             ),
           )
         }
-      } catch (e: ImportChunkException) {
-        val processedValid = e.processedCount
+      } catch (e: ImportInterruptedException) {
+        // Re-send from the uncertain chunk with the same slugs (idempotent, §6.2).
+        val processedValid = e.uncertainChunk.first
         val remaining = itemsToSubmit.drop(processedValid)
         val partialReport = if (processedValid > 0 || clientErrors.isNotEmpty() || priorResult != null) {
           val lastOriginalIdx = if (processedValid > 0) {
@@ -837,7 +859,7 @@ class SettingsViewModel(private val repository: RedirectRepository) : ViewModel(
           val scopedErrors = clientErrors.filter { it.index <= lastOriginalIdx }
           val scopedFailed = clientFailedResults.filter { it.index <= lastOriginalIdx }
           val mergedPartial = DynamicImporter.mergeClientAndServerImportReport(
-            serverReport = e.partialResponse,
+            serverReport = e.partial,
             validIndexMap = validIndexMap,
             clientErrors = scopedErrors,
             clientFailedResults = scopedFailed,
@@ -865,16 +887,6 @@ class SettingsViewModel(private val repository: RedirectRepository) : ViewModel(
             ),
           )
         }
-      } catch (e: Exception) {
-        _uiState.update {
-          it.copy(
-            importState = it.importState.copy(
-              isImporting = false,
-              importError = e.message ?: "Import failed.",
-              remainingRetryItems = itemsToSubmit,
-            ),
-          )
-        }
       }
     }
   }
@@ -899,6 +911,24 @@ class SettingsViewModel(private val repository: RedirectRepository) : ViewModel(
   )
 
   companion object {
+    const val CLIENT_SLUG_LENGTH = 8
+
+    /**
+     * Gives every row without a slug an 8-character random one, unique within [items] (case-insensitively, against
+     * the file's own slugs too), so a retried chunk creates nothing twice (D10, §6.2).
+     */
+    fun assignClientSlugs(items: List<ValidTransformedImportItem>): List<ValidTransformedImportItem> {
+      val taken = items.mapNotNullTo(HashSet()) { it.link.slug?.takeIf(String::isNotBlank)?.lowercase() }
+      return items.map { item ->
+        if (!item.link.slug.isNullOrBlank()) return@map item
+        var slug: String
+        do {
+          slug = ValidationUtils.generateValidRandomSlug(length = CLIENT_SLUG_LENGTH)
+        } while (!taken.add(slug.lowercase()))
+        item.copy(link = item.link.copy(slug = slug))
+      }
+    }
+
     private const val LARGE_FILE_CHAR_THRESHOLD = 50_000
     private const val DEBOUNCE_ROW_THRESHOLD = 50
   }

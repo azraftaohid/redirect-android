@@ -1,16 +1,29 @@
 package me.azraftaohid.redirect.data.repository
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
+import me.azraftaohid.redirect.domain.model.ImportConflictMode
+import me.azraftaohid.redirect.domain.model.ImportInterruptedException
+import me.azraftaohid.redirect.domain.model.ImportLinkInput
 import me.azraftaohid.redirect.domain.model.RedirectApiException
 import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.testing.FakeHttp
+import me.azraftaohid.redirect.testing.FakeHttp.Companion.EXPORT
+import me.azraftaohid.redirect.testing.FakeHttp.Companion.IMPORT
 import me.azraftaohid.redirect.testing.FakeHttp.Companion.LINKS
 import me.azraftaohid.redirect.testing.FakeHttp.Companion.VERIFY
+import me.azraftaohid.redirect.testing.Recorded
 import me.azraftaohid.redirect.testing.Reply
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -319,5 +332,265 @@ class RedirectRepositoryTest {
     runBlocking { repo.listLinksFailure() } ?: fail("expected 401")
 
     assertEquals(afterSignOut, repo.session.value.epoch)
+  }
+
+  // --- transfers (§6.2, §6.3) ---
+
+  private val items = (0 until 501).map { i ->
+    ImportLinkInput(slug = "slug$i", targetUrl = "https://example.com/p/$i")
+  }
+
+  private fun sentSlugs(rec: Recorded): List<String> =
+    Json.parseToJsonElement(rec.body).jsonObject["links"]!!.jsonArray.map {
+      it.jsonObject["slug"]!!.jsonPrimitive.content
+    }
+
+  /** The server creates every row of a chunk. */
+  private fun importCreated(rec: Recorded): Reply {
+    val body = Json.parseToJsonElement(rec.body).jsonObject
+    assertEquals(1, body["version"]?.jsonPrimitive?.int)
+    val slugs = sentSlugs(rec)
+    val results = slugs.indices.joinToString(",") { """{"index":$it,"slug":"${slugs[it]}","status":"created"}""" }
+    return Reply(
+      200,
+      """{"version":1,"onConflict":"${body["onConflict"]!!.jsonPrimitive.content}",
+        |"summary":{"total":${slugs.size},"created":${slugs.size},"updated":0,"skipped":0,"failed":0},
+        |"createdSlugs":${slugs.joinToString(",", "[", "]") { "\"$it\"" }},"results":[$results]}
+      """.trimMargin(),
+    )
+  }
+
+  /** Signs in with [stale] credentials; the import endpoint then answers chunk N (1-based) with [onChunk]. */
+  private fun importSession(
+    onChunk: (chunk: Int, rec: Recorded) -> Reply,
+  ): Pair<RedirectRepository, FakeCredentialStore> {
+    var chunk = 0
+    return bootstrapWith(stale) { FakeHttp.principal() }.also {
+      http.handler = { rec ->
+        when (rec.path) {
+          IMPORT -> onChunk(++chunk, rec)
+          else -> FakeHttp.principal()
+        }
+      }
+    }
+  }
+
+  private suspend fun RedirectRepository.importFailure(
+    list: List<ImportLinkInput> = items,
+    mode: ImportConflictMode = ImportConflictMode.SKIP,
+  ): ImportInterruptedException = try {
+    importLinks(list, mode)
+    throw AssertionError("expected an interruption")
+  } catch (e: ImportInterruptedException) {
+    e
+  }
+
+  @Test
+  fun importLinks_501Items_chunksInto200_200_101WithVersion1() {
+    val (repo, _) = importSession { _, rec -> importCreated(rec) }
+    val progress = mutableListOf<Int>()
+
+    val report = runBlocking { repo.importLinks(items, ImportConflictMode.SKIP) { done, _ -> progress += done } }
+
+    assertEquals(listOf(200, 200, 101), http.calls(IMPORT).map { sentSlugs(it).size })
+    assertEquals(listOf(200, 400, 501), progress)
+    assertEquals(501, report.summary.total)
+    assertEquals(501, report.summary.created)
+    assertEquals((0 until 501).toList(), report.results.map { it.index })
+    assertEquals(items.map { it.slug }, http.calls(IMPORT).flatMap(::sentSlugs))
+  }
+
+  @Test
+  fun import401MidImport_endsSession_recordsPendingImport_andReportsUncertainChunk() {
+    val (repo, store) = importSession { chunk, rec -> if (chunk == 2) FakeHttp.error(401) else importCreated(rec) }
+    val before = repo.session.value.epoch
+
+    val e = runBlocking { repo.importFailure(mode = ImportConflictMode.OVERWRITE) }
+
+    assertEquals(200, e.processedCount)
+    assertEquals(200 until 400, e.uncertainChunk)
+    assertEquals(200, e.partial.summary.created)
+    assertNoSessionSecrets(repo.session.value)
+    assertEquals(before + 1, repo.session.value.epoch)
+    assertEquals("cf-id", store.stored?.cfAccessClientId)
+    val pending = repo.pendingImport.value
+    assertNotNull(pending)
+    assertEquals(stale.baseUrl, pending!!.baseUrl)
+    assertEquals(items, pending.items)
+    assertEquals(ImportConflictMode.OVERWRITE, pending.onConflict)
+    assertEquals(200, pending.processedCount)
+    assertEquals(200 until 400, pending.uncertainChunk)
+    assertEquals(e.partial, pending.partial)
+  }
+
+  @Test
+  fun import401InsideGrace_keepsSessionAndCreatesNoPendingImport() {
+    val (repo, _) = bootstrapWith(fresh) { FakeHttp.principal() }
+    http.handler = { rec -> if (rec.path == IMPORT) FakeHttp.error(401) else FakeHttp.principal() }
+
+    runBlocking { repo.importFailure() }
+
+    assertTrue(repo.session.value.isAuthenticated)
+    assertNull(repo.pendingImport.value)
+  }
+
+  @Test
+  fun ioExceptionOr5xxMidImport_createsNoPendingImport_andReportsUncertainChunk() {
+    listOf<(Recorded) -> Reply>({ throw IOException("reset") }, { FakeHttp.error(503) }).forEach { failure ->
+      val (repo, _) = importSession { chunk, rec -> if (chunk == 2) failure(rec) else importCreated(rec) }
+
+      val e = runBlocking { repo.importFailure() }
+
+      assertEquals(200 until 400, e.uncertainChunk)
+      assertEquals(200, e.partial.summary.total)
+      assertFalse(e.isCancelled)
+      assertTrue(repo.session.value.isAuthenticated)
+      assertNull(repo.pendingImport.value)
+    }
+  }
+
+  @Test
+  fun cancelMidImport_throwsInterruptedAndCreatesNoPendingImport() {
+    lateinit var job: Job
+    val (repo, _) = importSession { chunk, rec ->
+      if (chunk == 2) job.cancel()
+      importCreated(rec)
+    }
+    var caught: ImportInterruptedException? = null
+
+    runBlocking {
+      job = launch(Dispatchers.Default) {
+        try {
+          repo.importLinks(items, ImportConflictMode.SKIP)
+        } catch (e: ImportInterruptedException) {
+          caught = e
+        }
+      }
+      job.join()
+    }
+
+    val e = caught ?: throw AssertionError("expected an interruption")
+    assertTrue(e.isCancelled)
+    assertEquals(200 until 400, e.uncertainChunk)
+    assertEquals(2, http.calls(IMPORT).size)
+    assertNull(repo.pendingImport.value)
+  }
+
+  @Test
+  fun retryFromUncertainChunk_resendsTheSameSlugs() {
+    var failed = false
+    val (repo, _) = importSession { chunk, rec ->
+      if (chunk == 2 && !failed) {
+        failed = true
+        throw IOException("reset")
+      }
+      importCreated(rec)
+    }
+    val e = runBlocking { repo.importFailure() }
+    val interruptedSlugs = sentSlugs(http.calls(IMPORT)[1])
+
+    runBlocking { repo.importLinks(items.drop(e.uncertainChunk.first), ImportConflictMode.SKIP) }
+
+    assertEquals(interruptedSlugs, sentSlugs(http.calls(IMPORT)[2]))
+  }
+
+  @Test
+  fun resumePendingImport_resendsFromUncertainChunkWithSameSlugs_andMergesPartial() {
+    var revoked = false
+    val (repo, _) = importSession { chunk, rec ->
+      if (chunk == 2) {
+        revoked = true
+        FakeHttp.error(401)
+      } else {
+        importCreated(rec)
+      }
+    }
+    runBlocking { repo.importFailure() }
+    assertTrue(revoked)
+    val interruptedSlugs = sentSlugs(http.calls(IMPORT)[1])
+
+    assertTrue(runBlocking { repo.connect(stale.baseUrl, "tok-2", "cf-id", "cf-secret") }.isSuccess)
+    assertNotNull("same baseUrl keeps the record", repo.pendingImport.value)
+    val report = runBlocking { repo.resumePendingImport() }
+
+    val calls = http.calls(IMPORT)
+    assertEquals(4, calls.size)
+    assertEquals(interruptedSlugs, sentSlugs(calls[2]))
+    assertEquals(items.drop(400).map { it.slug }, sentSlugs(calls[3]))
+    assertEquals(501, report.summary.total)
+    assertEquals(501, report.summary.created)
+    assertEquals((0 until 501).toList(), report.results.map { it.index })
+    assertNull("completion clears the record", repo.pendingImport.value)
+  }
+
+  private fun repoWithPendingImport(): RedirectRepository {
+    val (repo, _) = importSession { chunk, rec -> if (chunk == 2) FakeHttp.error(401) else importCreated(rec) }
+    runBlocking { repo.importFailure() }
+    assertNotNull(repo.pendingImport.value)
+    return repo
+  }
+
+  @Test
+  fun pendingImport_droppedBySignOut() {
+    val repo = repoWithPendingImport()
+    runBlocking { repo.signOut() }
+    assertNull(repo.pendingImport.value)
+  }
+
+  @Test
+  fun pendingImport_droppedBySignInToAnotherServer() {
+    val repo = repoWithPendingImport()
+    assertTrue(runBlocking { repo.connect("https://other.example.com", "tok-2", "", "") }.isSuccess)
+    assertNull(repo.pendingImport.value)
+  }
+
+  @Test
+  fun pendingImport_droppedByDiscard() {
+    val repo = repoWithPendingImport()
+    repo.discardPendingImport()
+    assertNull(repo.pendingImport.value)
+  }
+
+  @Test
+  fun exportAll_followsCursorOneAuthenticatedRequestPerPage() {
+    val (repo, _) = bootstrapWith(stale) { FakeHttp.principal() }
+    http.handler = { rec ->
+      val page = rec.request.url.queryParameter("cursor")?.toInt() ?: 0
+      val more = page < 2
+      Reply(
+        200,
+        """{"version":1,"exportedAt":"t$page","count":1,
+          |"links":[{"slug":"s$page","targetUrl":"https://example.com/$page"}],
+          |"pagination":{"limit":500,"nextCursor":${if (more) "\"${page + 1}\"" else "null"},"hasMore":$more}}
+        """.trimMargin(),
+      )
+    }
+
+    val export = runBlocking { repo.exportAll() }
+
+    assertEquals(listOf("s0", "s1", "s2"), export.links.map { it.slug })
+    assertEquals("t0", export.exportedAt)
+    assertEquals(3, http.calls(EXPORT).size)
+  }
+
+  @Test
+  fun exportAll_pastThePageCap_failsInsteadOfTruncating() {
+    val (repo, _) = bootstrapWith(stale) { FakeHttp.principal() }
+    http.handler = {
+      Reply(
+        200,
+        """{"version":1,"exportedAt":"t","links":[],"pagination":{"limit":500,"nextCursor":"c","hasMore":true}}""",
+      )
+    }
+
+    val e = try {
+      runBlocking { repo.exportAll() }
+      null
+    } catch (e: IllegalStateException) {
+      e
+    }
+
+    assertEquals("Export exceeds 100,000 links", e?.message)
+    assertEquals(RedirectRepository.MAX_EXPORT_PAGES, http.calls(EXPORT).size)
   }
 }

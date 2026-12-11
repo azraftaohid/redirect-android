@@ -1,6 +1,7 @@
 package me.azraftaohid.redirect
 
 import android.content.Context
+import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,11 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
@@ -26,6 +32,8 @@ import me.azraftaohid.redirect.domain.model.Principal
 import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.util.QrUtils
+import me.azraftaohid.redirect.testing.FakeHttp
+import me.azraftaohid.redirect.testing.Reply
 import me.azraftaohid.redirect.ui.components.LinkRowCard
 import me.azraftaohid.redirect.ui.screens.auth.AuthScreen
 import me.azraftaohid.redirect.ui.screens.settings.ImportLinksDialog
@@ -40,7 +48,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -339,5 +349,47 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("mapping_optional_toggle").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("import_converted_preview").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("import_start_button").assertIsDisplayed()
+  }
+
+  @Test
+  fun settingsViewModel_retryAfterInterruptedImport_resendsTheSameClientSlugs() {
+    var importCalls = 0
+    val http = FakeHttp { rec ->
+      when (rec.path) {
+        FakeHttp.IMPORT -> if (++importCalls == 1) throw IOException("connection reset") else Reply(200, "{}")
+        else -> FakeHttp.principal()
+      }
+    }
+    val repo = RedirectRepository(FakeCredentialStore(), http.apiClient())
+    assertTrue(runBlocking { repo.connect("https://go.example.com", "tok", "", "") }.isSuccess)
+    val vm = SettingsViewModel(repo)
+    vm.openImportDialog()
+    vm.loadImportFile(fileName = "links.csv", rawText = "url\nhttps://example.com/a\nhttps://example.com/b")
+
+    vm.startImport()
+    awaitImportIdle(vm)
+    assertTrue(vm.uiState.value.importState.canRetryFailedImport)
+    vm.retryFailedImport()
+    awaitImportIdle(vm)
+
+    val sent = http.calls(FakeHttp.IMPORT).map { rec ->
+      Json.parseToJsonElement(rec.body).jsonObject["links"]!!.jsonArray.map {
+        it.jsonObject["slug"]!!.jsonPrimitive.content
+      }
+    }
+    assertEquals(2, sent.size)
+    assertEquals("a retry must re-send the same client slugs", sent[0], sent[1])
+    assertEquals(2, sent[0].toSet().size)
+    sent[0].forEach { assertEquals(8, it.length) }
+    assertEquals(sent[0], vm.uiState.value.importState.uploadItems.map { it.link.slug })
+  }
+
+  private fun awaitImportIdle(vm: SettingsViewModel) {
+    val deadline = System.currentTimeMillis() + 5_000
+    while (vm.uiState.value.importState.isImporting) {
+      check(System.currentTimeMillis() < deadline) { "import did not finish" }
+      shadowOf(Looper.getMainLooper()).idle()
+      Thread.sleep(10)
+    }
   }
 }

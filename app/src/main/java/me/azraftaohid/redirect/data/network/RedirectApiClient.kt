@@ -1,9 +1,6 @@
 package me.azraftaohid.redirect.data.network
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
@@ -13,15 +10,10 @@ import me.azraftaohid.redirect.domain.model.CreateLinkRequest
 import me.azraftaohid.redirect.domain.model.CreateTokenRequest
 import me.azraftaohid.redirect.domain.model.CreateTokenResponse
 import me.azraftaohid.redirect.domain.model.DeleteResult
-import me.azraftaohid.redirect.domain.model.ExportedLink
-import me.azraftaohid.redirect.domain.model.ImportChunkException
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
 import me.azraftaohid.redirect.domain.model.ImportLinkInput
 import me.azraftaohid.redirect.domain.model.ImportLinksRequest
 import me.azraftaohid.redirect.domain.model.ImportLinksResponse
-import me.azraftaohid.redirect.domain.model.ImportRowError
-import me.azraftaohid.redirect.domain.model.ImportRowResult
-import me.azraftaohid.redirect.domain.model.ImportSummary
 import me.azraftaohid.redirect.domain.model.LinkPatch
 import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.model.LinkSortOption
@@ -44,6 +36,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -73,14 +66,8 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
       .build()
 
     client.newCall(req).execute().use { response ->
-      if (response.code in 300..399) {
-        throw AccessSessionExpiredException(response.code)
-      }
-      val contentType = response.header("Content-Type").orEmpty()
-      if (response.code < 500 && contentType.contains("text/html", ignoreCase = true)) {
-        throw AccessSessionExpiredException(response.code)
-      }
       // 401 is expected when bootstrapping unauthenticated initial_token
+      diagnoseNonJson(response)
     }
   }
 
@@ -135,13 +122,6 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
       deserializer = LinkRecord.serializer(),
     )
   }
-
-  suspend fun getLink(config: ServerConfig, id: String): LinkRecord = executeJson(
-    config = config,
-    method = "GET",
-    path = "/api/v1/links/$id",
-    deserializer = LinkRecord.serializer(),
-  )
 
   suspend fun patchLink(config: ServerConfig, id: String, patch: LinkPatch): LinkRecord {
     val bodyStr = patch.toJsonObject().toString()
@@ -209,126 +189,39 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     deserializer = RotateInitialTokenResponse.serializer(),
   )
 
-  suspend fun exportAllLinks(
+  /** One page of `GET /api/v1/links/export`. The repository follows the cursor. */
+  suspend fun exportLinksPage(
     config: ServerConfig,
-    onPageFetched: (Int) -> Unit = {},
-  ): Pair<List<ExportedLink>, String> {
-    val all = mutableListOf<ExportedLink>()
-    var cursor: String? = null
-    var exportedAt = ""
-    val maxPages = 200
-    for (page in 0 until maxPages) {
-      val params = linkedMapOf("limit" to ValidationUtils.EXPORT_DEFAULT_LIMIT.toString())
-      if (cursor != null) params["cursor"] = cursor
-      val envelope = executeJson(
-        config = config,
-        method = "GET",
-        path = "/api/v1/links/export",
-        queryParams = params,
-        deserializer = LinksExportEnvelope.serializer(),
-      )
-      if (exportedAt.isEmpty()) exportedAt = envelope.exportedAt
-      all.addAll(envelope.links)
-      onPageFetched(all.size)
-      val next = envelope.pagination?.nextCursor
-      if (envelope.pagination?.hasMore != true || next.isNullOrBlank()) break
-      cursor = next
-    }
-    return all to exportedAt
+    cursor: String?,
+    limit: Int = ValidationUtils.EXPORT_DEFAULT_LIMIT,
+  ): LinksExportEnvelope {
+    val params = linkedMapOf("limit" to limit.toString())
+    if (cursor != null) params["cursor"] = cursor
+    return executeJson(
+      config = config,
+      method = "GET",
+      path = "/api/v1/links/export",
+      queryParams = params,
+      deserializer = LinksExportEnvelope.serializer(),
+    )
   }
 
-  suspend fun importLinksChunked(
+  /** One `POST /api/v1/links/import` request. The repository splits the import into chunks. */
+  suspend fun importChunk(
     config: ServerConfig,
     links: List<ImportLinkInput>,
     onConflict: ImportConflictMode,
-    onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
   ): ImportLinksResponse {
-    val chunkSize = ValidationUtils.IMPORT_CHUNK_SIZE
-    var created = 0
-    var updated = 0
-    var skipped = 0
-    var failed = 0
-    val skippedSlugs = mutableListOf<String>()
-    val createdSlugs = mutableListOf<String>()
-    val updatedSlugs = mutableListOf<String>()
-    val errors = mutableListOf<ImportRowError>()
-    val results = mutableListOf<ImportRowResult>()
-
-    var offset = 0
-    while (offset < links.size) {
-      val end = minOf(offset + chunkSize, links.size)
-      val slice = links.subList(offset, end)
-      try {
-        currentCoroutineContext().ensureActive()
-        val reqBody = json.encodeToString(
-          ImportLinksRequest.serializer(),
-          ImportLinksRequest(version = 1, onConflict = onConflict.apiValue, links = slice),
-        )
-        val res = executeJson(
-          config = config,
-          method = "POST",
-          path = "/api/v1/links/import",
-          body = reqBody.toRequestBody(jsonMediaType),
-          deserializer = ImportLinksResponse.serializer(),
-        )
-        created += res.summary.created
-        updated += res.summary.updated
-        skipped += res.summary.skipped
-        failed += res.summary.failed
-        skippedSlugs.addAll(res.skippedSlugs)
-        createdSlugs.addAll(res.createdSlugs)
-        updatedSlugs.addAll(res.updatedSlugs)
-        errors.addAll(res.errors.map { it.copy(index = it.index + offset) })
-        results.addAll(res.results.map { it.copy(index = it.index + offset) })
-        offset = end
-        onProgress(offset, links.size)
-      } catch (e: Exception) {
-        val isCancelled = e is CancellationException
-        val partial = ImportLinksResponse(
-          version = 1,
-          onConflict = onConflict.apiValue,
-          summary = ImportSummary(
-            total = offset,
-            created = created,
-            updated = updated,
-            skipped = skipped,
-            failed = failed,
-          ),
-          skippedSlugs = skippedSlugs,
-          createdSlugs = createdSlugs,
-          updatedSlugs = updatedSlugs,
-          errors = errors,
-          results = results,
-        )
-        throw ImportChunkException(
-          message = if (isCancelled) {
-            "Import cancelled after $offset of ${links.size} links."
-          } else {
-            e.message ?: "Import failed at row ${offset + 1}."
-          },
-          partialResponse = partial,
-          processedCount = offset,
-          isCancelled = isCancelled,
-          causeException = e,
-        )
-      }
-    }
-
-    return ImportLinksResponse(
-      version = 1,
-      onConflict = onConflict.apiValue,
-      summary = ImportSummary(
-        total = links.size,
-        created = created,
-        updated = updated,
-        skipped = skipped,
-        failed = failed,
-      ),
-      skippedSlugs = skippedSlugs,
-      createdSlugs = createdSlugs,
-      updatedSlugs = updatedSlugs,
-      errors = errors,
-      results = results,
+    val reqBody = json.encodeToString(
+      ImportLinksRequest.serializer(),
+      ImportLinksRequest(version = 1, onConflict = onConflict.apiValue, links = links),
+    )
+    return executeJson(
+      config = config,
+      method = "POST",
+      path = "/api/v1/links/import",
+      body = reqBody.toRequestBody(jsonMediaType),
+      deserializer = ImportLinksResponse.serializer(),
     )
   }
 
@@ -359,14 +252,8 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     }
 
     client.newCall(builder.build()).execute().use { response ->
-      if (response.code in 300..399) {
-        throw AccessSessionExpiredException(response.code)
-      }
-      val contentType = response.header("Content-Type").orEmpty()
-      val rawBody = response.body?.string().orEmpty()
-      if (response.code < 500 && contentType.contains("text/html", ignoreCase = true)) {
-        throw AccessSessionExpiredException(response.code)
-      }
+      diagnoseNonJson(response)
+      val rawBody = response.body.string()
       if (!response.isSuccessful) {
         val parsedError = try {
           json.decodeFromString(ApiErrorEnvelope.serializer(), rawBody).error
@@ -374,17 +261,14 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
           null
         }
         val retryAfter = response.header("Retry-After")?.trim()
-        val detailSuffix = parsedError?.details?.toString()
-          ?.takeIf { it.isNotBlank() && it != "null" }
-          ?.let { raw -> if (raw.length > 220) " (${raw.take(220)}…)" else " ($raw)" }
-          .orEmpty()
+        // Only the message: Zod `details` never reach the UI (§4.2).
         val message = when {
           response.code == 429 && !retryAfter.isNullOrEmpty() -> {
             val base = parsedError?.message ?: "Too many requests."
             "$base Try again in ${retryAfter}s."
           }
 
-          parsedError != null -> "${parsedError.message}$detailSuffix"
+          parsedError != null -> parsedError.message
 
           else -> "Request failed with HTTP ${response.code}"
         }
@@ -399,6 +283,25 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
       } catch (e: Exception) {
         throw IOException("Unexpected response format from server.", e)
       }
+    }
+  }
+
+  /**
+   * Redirects are never followed (§4.2). A 3xx to the same host on `https://` means the server URL should use
+   * https; any other 3xx is Cloudflare Access. A `<500` HTML answer means the URL does not reach the Worker API.
+   */
+  private fun diagnoseNonJson(response: Response) {
+    if (response.code in 300..399) {
+      val from = response.request.url
+      val target = response.header("Location")?.let(from::resolve)
+      if (from.scheme == "http" && target?.scheme == "https" && target.host == from.host) {
+        throw RedirectApiException(status = response.code, code = HTTPS_REDIRECT, message = HTTPS_REDIRECT_MESSAGE)
+      }
+      throw AccessSessionExpiredException(response.code)
+    }
+    val contentType = response.header("Content-Type").orEmpty()
+    if (response.code < 500 && contentType.contains("text/html", ignoreCase = true)) {
+      throw AccessSessionExpiredException(response.code, HTML_RESPONSE_MESSAGE)
     }
   }
 
@@ -422,6 +325,11 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
   }
 
   companion object {
+    const val HTTPS_REDIRECT = "https_redirect"
+    const val HTTPS_REDIRECT_MESSAGE = "Server redirects to HTTPS. Use https:// in the server URL."
+    const val HTML_RESPONSE_MESSAGE =
+      "Server returned HTML instead of JSON. Check the server URL or Cloudflare Access headers."
+
     fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
       .followRedirects(false)
       .followSslRedirects(false)

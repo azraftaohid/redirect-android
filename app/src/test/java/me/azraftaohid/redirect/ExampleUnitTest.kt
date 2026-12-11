@@ -1,13 +1,10 @@
 package me.azraftaohid.redirect
 
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.domain.model.DailyClickPoint
 import me.azraftaohid.redirect.domain.model.ExportedLink
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
@@ -17,7 +14,6 @@ import me.azraftaohid.redirect.domain.model.ImportRowError
 import me.azraftaohid.redirect.domain.model.ImportRowResult
 import me.azraftaohid.redirect.domain.model.ImportSummary
 import me.azraftaohid.redirect.domain.model.LinkPatch
-import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.domain.util.CsvAndTimestampParser
 import me.azraftaohid.redirect.domain.util.CsvParseResult
 import me.azraftaohid.redirect.domain.util.DateUtils
@@ -28,13 +24,9 @@ import me.azraftaohid.redirect.domain.util.ImportTargetField
 import me.azraftaohid.redirect.domain.util.ShareParser
 import me.azraftaohid.redirect.domain.util.StatsUtils
 import me.azraftaohid.redirect.domain.util.TransferUtils
+import me.azraftaohid.redirect.domain.util.ValidTransformedImportItem
 import me.azraftaohid.redirect.domain.util.ValidationUtils
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
-import okio.Buffer
+import me.azraftaohid.redirect.ui.screens.settings.SettingsViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -283,57 +275,6 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun importLinksChunked_501Items_chunksInto200_200_101WithVersion1() = runBlocking {
-    val capturedChunkSizes = mutableListOf<Int>()
-    val fakeClient = OkHttpClient.Builder()
-      .addInterceptor { chain ->
-        val req = chain.request()
-        val buf = Buffer()
-        req.body!!.writeTo(buf)
-        val bodyJson = Json.parseToJsonElement(buf.readUtf8()).jsonObject
-        assertEquals(1, bodyJson["version"]?.jsonPrimitive?.int)
-        assertEquals("skip", bodyJson["onConflict"]?.jsonPrimitive?.content)
-        val linksArr = bodyJson["links"]!!.jsonArray
-        capturedChunkSizes.add(linksArr.size)
-
-        val resJson = """
-          {
-            "version": 1,
-            "onConflict": "skip",
-            "summary": { "total": ${linksArr.size}, "created": ${linksArr.size}, "updated": 0, "skipped": 0, "failed": 0 },
-            "skippedSlugs": [],
-            "createdSlugs": [],
-            "updatedSlugs": [],
-            "errors": [],
-            "results": []
-          }
-        """.trimIndent()
-        Response.Builder()
-          .request(req)
-          .protocol(Protocol.HTTP_1_1)
-          .code(200)
-          .message("OK")
-          .body(resJson.toResponseBody("application/json".toMediaType()))
-          .build()
-      }
-      .build()
-
-    val api = RedirectApiClient(fakeClient)
-    val items = (1..501).map { i ->
-      ImportLinkInput(slug = "s-$i", targetUrl = "https://example.com/p/$i")
-    }
-    val report = api.importLinksChunked(
-      config = ServerConfig(baseUrl = "https://go.example.com", apiToken = "tok"),
-      links = items,
-      onConflict = ImportConflictMode.SKIP,
-    )
-
-    assertEquals(listOf(200, 200, 101), capturedChunkSizes)
-    assertEquals(501, report.summary.total)
-    assertEquals(501, report.summary.created)
-  }
-
-  @Test
   fun fastPath_normalizesEmptyOptionalFieldsAndIsolatesInvalidAndDuplicateRows() {
     val raw = """
       {
@@ -369,5 +310,25 @@ class ExampleUnitTest {
     assertEquals(1, parsed.clientErrors[0].index)
     assertEquals("duplicate_in_batch", parsed.clientErrors[1].code)
     assertEquals(2, parsed.clientErrors[1].index)
+  }
+
+  @Test
+  fun assignClientSlugs_gives8CharUniqueSlugsOnlyToSluglessRows() {
+    val links = listOf("keep", null, "", null).mapIndexed { i, slug ->
+      ValidTransformedImportItem(i, ImportLinkInput(slug = slug, targetUrl = "https://example.com/$i"))
+    } +
+      (4 until 2_000).map { i -> ValidTransformedImportItem(i, ImportLinkInput(targetUrl = "https://example.com/$i")) }
+
+    val assigned = SettingsViewModel.assignClientSlugs(links)
+
+    assertEquals("keep", assigned[0].link.slug)
+    assertEquals(links.map { it.originalIndex }, assigned.map { it.originalIndex })
+    val generated = assigned.drop(1).map { it.link.slug!! }
+    generated.forEach {
+      assertEquals(8, it.length)
+      assertNull(ValidationUtils.validateSlug(it))
+    }
+    val all = assigned.map { it.link.slug!!.lowercase() }
+    assertEquals(all.size, all.toSet().size)
   }
 }
