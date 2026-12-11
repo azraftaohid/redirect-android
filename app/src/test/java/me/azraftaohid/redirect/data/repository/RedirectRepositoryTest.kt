@@ -1,5 +1,6 @@
 package me.azraftaohid.redirect.data.repository
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -459,13 +460,15 @@ class RedirectRepositoryTest {
     var caught: ImportInterruptedException? = null
 
     runBlocking {
-      job = launch(Dispatchers.Default) {
+      // Lazy: the handler must never see `job` before it is assigned.
+      job = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
         try {
           repo.importLinks(items, ImportConflictMode.SKIP)
         } catch (e: ImportInterruptedException) {
           caught = e
         }
       }
+      job.start()
       job.join()
     }
 
