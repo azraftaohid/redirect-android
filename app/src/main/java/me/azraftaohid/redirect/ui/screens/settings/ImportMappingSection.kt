@@ -48,11 +48,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonElement
-import me.azraftaohid.redirect.domain.util.DynamicImporter
-import me.azraftaohid.redirect.domain.util.FieldMappingEntry
-import me.azraftaohid.redirect.domain.util.FieldMappingMode
-import me.azraftaohid.redirect.domain.util.ImportTargetField
-import me.azraftaohid.redirect.domain.util.TransformMappedRowsResult
+import me.azraftaohid.redirect.domain.importer.DynamicImporter
+import me.azraftaohid.redirect.domain.importer.FieldMappingEntry
+import me.azraftaohid.redirect.domain.importer.FieldMappingMode
+import me.azraftaohid.redirect.domain.importer.ImportTargetField
+import me.azraftaohid.redirect.domain.importer.TransformMappedRowsResult
 import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily

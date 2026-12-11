@@ -31,7 +31,7 @@ import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.model.Principal
 import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.domain.model.SessionState
-import me.azraftaohid.redirect.domain.util.QrUtils
+import me.azraftaohid.redirect.platform.QrCodes
 import me.azraftaohid.redirect.testing.FakeHttp
 import me.azraftaohid.redirect.testing.Reply
 import me.azraftaohid.redirect.ui.components.LinkRowCard
@@ -68,8 +68,8 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun qrUtils_generatesBitmapAtRequestedResolution() {
-    val bmp = QrUtils.generateQrBitmap("https://go.example.com/abc", sizePx = 256)
+  fun qrCodes_generatesBitmapAtRequestedResolution() {
+    val bmp = QrCodes.generateQrBitmap("https://go.example.com/abc", sizePx = 256)
     assertEquals(256, bmp.width)
     assertEquals(256, bmp.height)
     assertTrue(bmp.byteCount > 0)

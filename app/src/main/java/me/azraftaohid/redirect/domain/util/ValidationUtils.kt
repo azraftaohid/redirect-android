@@ -17,7 +17,6 @@ object ValidationUtils {
   const val EXPORT_DEFAULT_LIMIT = 500
   const val IMPORT_CHUNK_SIZE = 200
   const val KV_PROPAGATION_GRACE_MS = 60_000L
-  const val MIN_TOKEN_EXPIRY_LEAD_MS = 120_000L
   private const val BASE62_ALPHABET =
     "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 

@@ -1,7 +1,6 @@
 package me.azraftaohid.redirect.ui.components
 
 import android.content.Intent
-import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,13 +38,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.model.LinkRecord
-import me.azraftaohid.redirect.domain.util.QrUtils
 import me.azraftaohid.redirect.domain.util.ValidationUtils
+import me.azraftaohid.redirect.platform.QrCodes
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
 @Composable
@@ -56,7 +53,7 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
     ValidationUtils.buildShortUrl(serverBaseUrl, link.slug)
   }
   val previewBitmap = remember(shortUrl) {
-    QrUtils.generateQrBitmap(shortUrl, sizePx = 512)
+    QrCodes.generateQrBitmap(shortUrl, sizePx = 512)
   }
 
   val savedSuccessMessage = stringResource(R.string.qr_saved_success)
@@ -65,15 +62,7 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
   ) { uri ->
     if (uri != null) {
       scope.launch {
-        val saved = withContext(Dispatchers.IO) {
-          runCatching {
-            val highRes = QrUtils.generateQrBitmap(shortUrl, sizePx = 1024)
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-              highRes.compress(Bitmap.CompressFormat.PNG, 100, out)
-            }
-            highRes.recycle()
-          }.isSuccess
-        }
+        val saved = QrCodes.savePng(context, uri, shortUrl).isSuccess
         Toast.makeText(
           context,
           if (saved) savedSuccessMessage else "Failed to save QR image",
@@ -153,19 +142,20 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
           Button(
             onClick = {
               scope.launch {
-                val uri = withContext(Dispatchers.IO) {
-                  val highRes = QrUtils.generateQrBitmap(shortUrl, sizePx = 1024)
-                  val resultUri = QrUtils.writeQrPngToCache(context, link.slug, highRes)
-                  highRes.recycle()
-                  resultUri
-                }
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                  type = "image/png"
-                  putExtra(Intent.EXTRA_STREAM, uri)
-                  putExtra(Intent.EXTRA_TEXT, shortUrl)
-                  addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(Intent.createChooser(shareIntent, shortUrl))
+                QrCodes.writeShareablePng(context, link.slug, shortUrl).fold(
+                  onSuccess = { uri ->
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                      type = "image/png"
+                      putExtra(Intent.EXTRA_STREAM, uri)
+                      putExtra(Intent.EXTRA_TEXT, shortUrl)
+                      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, shortUrl))
+                  },
+                  onFailure = {
+                    Toast.makeText(context, "Failed to prepare QR image", Toast.LENGTH_SHORT).show()
+                  },
+                )
               }
             },
             modifier = Modifier

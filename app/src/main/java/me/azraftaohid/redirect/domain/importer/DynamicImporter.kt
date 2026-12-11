@@ -1,4 +1,4 @@
-package me.azraftaohid.redirect.domain.util
+package me.azraftaohid.redirect.domain.importer
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -16,6 +16,7 @@ import me.azraftaohid.redirect.domain.model.ImportLinksResponse
 import me.azraftaohid.redirect.domain.model.ImportRowError
 import me.azraftaohid.redirect.domain.model.ImportRowResult
 import me.azraftaohid.redirect.domain.model.ImportSummary
+import me.azraftaohid.redirect.domain.util.ValidationUtils
 
 enum class ImportTargetField(
   val key: String,

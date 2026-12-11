@@ -77,10 +77,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.azraftaohid.redirect.R
+import me.azraftaohid.redirect.domain.importer.CsvDelimiterOption
+import me.azraftaohid.redirect.domain.importer.FieldMappingMode
+import me.azraftaohid.redirect.domain.importer.ImportTargetField
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
-import me.azraftaohid.redirect.domain.util.CsvDelimiterOption
-import me.azraftaohid.redirect.domain.util.FieldMappingMode
-import me.azraftaohid.redirect.domain.util.ImportTargetField
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
