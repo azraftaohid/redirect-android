@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -57,11 +55,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -73,6 +68,10 @@ import me.azraftaohid.redirect.domain.model.LinkPatch
 import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.util.DateUtils
 import me.azraftaohid.redirect.domain.util.ValidationUtils
+import me.azraftaohid.redirect.ui.components.bringIntoViewOnFocus
+import me.azraftaohid.redirect.ui.components.focusBringIntoViewAnchor
+import me.azraftaohid.redirect.ui.components.focusBringIntoViewport
+import me.azraftaohid.redirect.ui.components.rememberFocusBringIntoViewState
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 import java.util.Calendar
@@ -119,29 +118,10 @@ fun LinkFormSheet(
   var showDatePicker by remember { mutableStateOf(false) }
   var pendingSelectedUtcDayMillis by remember { mutableStateOf<Long?>(null) }
 
-  val targetUrlRequester = remember { BringIntoViewRequester() }
-  val titleRequester = remember { BringIntoViewRequester() }
-  val slugRequester = remember { BringIntoViewRequester() }
-  val tagDraftRequester = remember { BringIntoViewRequester() }
-  val submitRequester = remember { BringIntoViewRequester() }
-  var focusedField by remember { mutableStateOf<LinkFormFocusField?>(null) }
-  var viewportHeightPx by remember { mutableIntStateOf(0) }
-
-  LaunchedEffect(focusedField, viewportHeightPx) {
-    val activeField = focusedField ?: return@LaunchedEffect
-    if (viewportHeightPx <= 0) return@LaunchedEffect
-    withFrameNanos { }
-    withFrameNanos { }
-    if (activeField == LinkFormFocusField.TAG_DRAFT) {
-      submitRequester.bringIntoView()
-    }
-    when (activeField) {
-      LinkFormFocusField.TARGET_URL -> targetUrlRequester
-      LinkFormFocusField.TITLE -> titleRequester
-      LinkFormFocusField.SLUG -> slugRequester
-      LinkFormFocusField.TAG_DRAFT -> tagDraftRequester
-    }.bringIntoView()
-  }
+  val focusState = rememberFocusBringIntoViewState<LinkFormFocusField>(revealAnchorFor = {
+    it ==
+      LinkFormFocusField.TAG_DRAFT
+  })
 
   val addTagFromDraft: () -> Unit = {
     val normalized = ValidationUtils.normalizeTag(tagDraft)
@@ -161,7 +141,7 @@ fun LinkFormSheet(
       modifier = Modifier
         .fillMaxWidth()
         .imePadding()
-        .onSizeChanged { viewportHeightPx = it.height }
+        .focusBringIntoViewport(focusState)
         .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp)
         .navigationBarsPadding(),
@@ -205,14 +185,7 @@ fun LinkFormSheet(
         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFontFamily),
         modifier = Modifier
           .fillMaxWidth()
-          .bringIntoViewRequester(targetUrlRequester)
-          .onFocusChanged {
-            if (it.hasFocus) {
-              focusedField = LinkFormFocusField.TARGET_URL
-            } else if (focusedField == LinkFormFocusField.TARGET_URL) {
-              focusedField = null
-            }
-          }
+          .bringIntoViewOnFocus(focusState, LinkFormFocusField.TARGET_URL)
           .testTag("form_target_url_input"),
       )
 
@@ -226,14 +199,7 @@ fun LinkFormSheet(
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
         modifier = Modifier
           .fillMaxWidth()
-          .bringIntoViewRequester(titleRequester)
-          .onFocusChanged {
-            if (it.hasFocus) {
-              focusedField = LinkFormFocusField.TITLE
-            } else if (focusedField == LinkFormFocusField.TITLE) {
-              focusedField = null
-            }
-          }
+          .bringIntoViewOnFocus(focusState, LinkFormFocusField.TITLE)
           .testTag("form_title_input"),
       )
 
@@ -265,14 +231,7 @@ fun LinkFormSheet(
           },
           modifier = Modifier
             .fillMaxWidth()
-            .bringIntoViewRequester(slugRequester)
-            .onFocusChanged {
-              if (it.hasFocus) {
-                focusedField = LinkFormFocusField.SLUG
-              } else if (focusedField == LinkFormFocusField.SLUG) {
-                focusedField = null
-              }
-            }
+            .bringIntoViewOnFocus(focusState, LinkFormFocusField.SLUG)
             .testTag("form_slug_input"),
         )
         if (isEdit && existingLink != null && slug.trim() != existingLink.slug) {
@@ -441,14 +400,7 @@ fun LinkFormSheet(
             keyboardActions = KeyboardActions(onDone = { addTagFromDraft() }),
             modifier = Modifier
               .weight(1f)
-              .bringIntoViewRequester(tagDraftRequester)
-              .onFocusChanged {
-                if (it.hasFocus) {
-                  focusedField = LinkFormFocusField.TAG_DRAFT
-                } else if (focusedField == LinkFormFocusField.TAG_DRAFT) {
-                  focusedField = null
-                }
-              }
+              .bringIntoViewOnFocus(focusState, LinkFormFocusField.TAG_DRAFT)
               .testTag("form_tag_input"),
           )
           IconButton(
@@ -507,7 +459,7 @@ fun LinkFormSheet(
       Box(
         modifier = Modifier
           .fillMaxWidth()
-          .bringIntoViewRequester(submitRequester)
+          .focusBringIntoViewAnchor(focusState)
           .padding(bottom = 4.dp),
       ) {
         Button(

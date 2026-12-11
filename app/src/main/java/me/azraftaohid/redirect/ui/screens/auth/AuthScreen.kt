@@ -3,7 +3,6 @@ package me.azraftaohid.redirect.ui.screens.auth
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,8 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,6 +29,7 @@ import androidx.compose.material.icons.filled.NetworkPing
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -45,18 +43,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -69,12 +61,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.azraftaohid.redirect.R
-import me.azraftaohid.redirect.data.repository.RedirectRepository
-import me.azraftaohid.redirect.domain.model.SessionState
+import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.ui.components.AccessExpiredBanner
 import me.azraftaohid.redirect.ui.components.AppLogoMark
+import me.azraftaohid.redirect.ui.components.bringIntoViewOnFocus
+import me.azraftaohid.redirect.ui.components.focusBringIntoViewAnchor
+import me.azraftaohid.redirect.ui.components.focusBringIntoViewport
+import me.azraftaohid.redirect.ui.components.rememberFocusBringIntoViewState
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
@@ -88,67 +83,32 @@ private enum class AuthFocusField {
   CF_CLIENT_SECRET,
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: Modifier = Modifier) {
+fun AuthScreen(viewModel: AuthViewModel, modifier: Modifier = Modifier) {
   val context = LocalContext.current
   val clipboard = LocalClipboardManager.current
-  val scope = rememberCoroutineScope()
   val semantic = LocalSemanticColors.current
+  val session by viewModel.session.collectAsStateWithLifecycle()
+  val form by viewModel.uiState.collectAsStateWithLifecycle()
 
-  var baseUrl by remember(session.config.baseUrl) { mutableStateOf(session.config.baseUrl) }
-  var apiToken by remember(session.config.apiToken) { mutableStateOf(session.config.apiToken) }
-  var showToken by remember { mutableStateOf(false) }
-  var zeroTrustExpanded by remember(session.config.hasZeroTrust) {
-    mutableStateOf(session.config.hasZeroTrust)
-  }
-  var cfClientId by remember(session.config.cfAccessClientId) {
-    mutableStateOf(session.config.cfAccessClientId)
-  }
-  var cfClientSecret by remember(session.config.cfAccessClientSecret) {
-    mutableStateOf(session.config.cfAccessClientSecret)
-  }
-  var kvHelpExpanded by remember { mutableStateOf(false) }
-  var isPinging by remember { mutableStateOf(false) }
-  var pingStatusMessage by remember { mutableStateOf<String?>(null) }
+  // Secrets stay out of ViewModel state (R7); they reach the ViewModel only on submit.
+  var apiToken by rememberSaveable { mutableStateOf(session.config.apiToken) }
+  var cfClientSecret by rememberSaveable { mutableStateOf(session.config.cfAccessClientSecret) }
+  var showToken by rememberSaveable { mutableStateOf(false) }
 
   val scrollState = rememberScrollState()
-  val connectButtonRequester = remember { BringIntoViewRequester() }
-  val serverUrlRequester = remember { BringIntoViewRequester() }
-  val apiTokenRequester = remember { BringIntoViewRequester() }
-  val cfClientIdRequester = remember { BringIntoViewRequester() }
-  val cfClientSecretRequester = remember { BringIntoViewRequester() }
-  var focusedField by remember { mutableStateOf<AuthFocusField?>(null) }
-  var viewportHeightPx by remember { mutableIntStateOf(0) }
+  val focusState = rememberFocusBringIntoViewState<AuthFocusField>(
+    revealAnchorFor = { it != AuthFocusField.SERVER_URL },
+    refreshKey = form.zeroTrustExpanded,
+  )
 
-  LaunchedEffect(focusedField, viewportHeightPx, zeroTrustExpanded) {
-    val activeField = focusedField ?: return@LaunchedEffect
-    if (viewportHeightPx <= 0) return@LaunchedEffect
-    withFrameNanos { }
-    withFrameNanos { }
-    if (activeField != AuthFocusField.SERVER_URL) {
-      connectButtonRequester.bringIntoView()
-    }
-    val fieldRequester = when (activeField) {
-      AuthFocusField.SERVER_URL -> serverUrlRequester
-      AuthFocusField.API_TOKEN -> apiTokenRequester
-      AuthFocusField.CF_CLIENT_ID -> cfClientIdRequester
-      AuthFocusField.CF_CLIENT_SECRET -> cfClientSecretRequester
-    }
-    fieldRequester.bringIntoView()
-  }
-
-  val submitConnect: () -> Unit = {
-    scope.launch {
-      repository.connect(baseUrl, apiToken, cfClientId, cfClientSecret)
-    }
-  }
+  val submitConnect: () -> Unit = { viewModel.connect(apiToken, cfClientSecret) }
 
   Box(
     modifier = modifier
       .fillMaxSize()
       .imePadding()
-      .onSizeChanged { viewportHeightPx = it.height }
+      .focusBringIntoViewport(focusState)
       .verticalScroll(scrollState)
       .padding(horizontal = 20.dp, vertical = 24.dp),
     contentAlignment = Alignment.Center,
@@ -181,8 +141,8 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
 
       if (session.accessExpired) {
         AccessExpiredBanner(
-          onReconnect = { zeroTrustExpanded = true },
-          onDismiss = { repository.dismissAccessBanner() },
+          onReconnect = viewModel::expandZeroTrust,
+          onDismiss = viewModel::dismissAccessBanner,
         )
       }
 
@@ -196,7 +156,8 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
           modifier = Modifier.padding(18.dp),
           verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-          if (!session.authError.isNullOrBlank()) {
+          val authError = session.authError
+          if (!authError.isNullOrBlank()) {
             Surface(
               color = semantic.dangerBg,
               border = BorderStroke(1.dp, semantic.dangerBorder),
@@ -204,7 +165,7 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
               modifier = Modifier.fillMaxWidth(),
             ) {
               Text(
-                text = session.authError,
+                text = authError,
                 style = MaterialTheme.typography.bodySmall,
                 color = semantic.dangerText,
                 modifier = Modifier.padding(10.dp),
@@ -213,8 +174,8 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
           }
 
           OutlinedTextField(
-            value = baseUrl,
-            onValueChange = { baseUrl = it },
+            value = form.baseUrl,
+            onValueChange = viewModel::onBaseUrlChange,
             label = { Text(stringResource(R.string.auth_server_url_label)) },
             placeholder = { Text(stringResource(R.string.auth_server_url_placeholder)) },
             singleLine = true,
@@ -225,16 +186,13 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFontFamily),
             modifier = Modifier
               .fillMaxWidth()
-              .bringIntoViewRequester(serverUrlRequester)
-              .onFocusChanged {
-                if (it.hasFocus) {
-                  focusedField = AuthFocusField.SERVER_URL
-                } else if (focusedField == AuthFocusField.SERVER_URL) {
-                  focusedField = null
-                }
-              }
+              .bringIntoViewOnFocus(focusState, AuthFocusField.SERVER_URL)
               .testTag("auth_server_url_input"),
           )
+
+          if (ValidationUtils.usesCleartext(form.baseUrl)) {
+            InsecureConnectionWarning()
+          }
 
           OutlinedTextField(
             value = apiToken,
@@ -249,7 +207,7 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
             },
             keyboardOptions = KeyboardOptions(
               keyboardType = KeyboardType.Password,
-              imeAction = if (zeroTrustExpanded) ImeAction.Next else ImeAction.Done,
+              imeAction = if (form.zeroTrustExpanded) ImeAction.Next else ImeAction.Done,
             ),
             keyboardActions = KeyboardActions(onDone = { submitConnect() }),
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFontFamily),
@@ -268,14 +226,7 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
             },
             modifier = Modifier
               .fillMaxWidth()
-              .bringIntoViewRequester(apiTokenRequester)
-              .onFocusChanged {
-                if (it.hasFocus) {
-                  focusedField = AuthFocusField.API_TOKEN
-                } else if (focusedField == AuthFocusField.API_TOKEN) {
-                  focusedField = null
-                }
-              }
+              .bringIntoViewOnFocus(focusState, AuthFocusField.API_TOKEN)
               .testTag("auth_token_input"),
           )
 
@@ -287,7 +238,7 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
           ) {
             Column(modifier = Modifier.fillMaxWidth()) {
               TextButton(
-                onClick = { zeroTrustExpanded = !zeroTrustExpanded },
+                onClick = viewModel::toggleZeroTrust,
                 modifier = Modifier
                   .fillMaxWidth()
                   .testTag("auth_zero_trust_toggle"),
@@ -304,12 +255,12 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
                   modifier = Modifier.weight(1f),
                 )
                 Icon(
-                  imageVector = if (zeroTrustExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                  imageVector = if (form.zeroTrustExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                   contentDescription = null,
                 )
               }
 
-              AnimatedVisibility(visible = zeroTrustExpanded) {
+              AnimatedVisibility(visible = form.zeroTrustExpanded) {
                 Column(
                   modifier = Modifier
                     .fillMaxWidth()
@@ -317,22 +268,15 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
                   verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                   OutlinedTextField(
-                    value = cfClientId,
-                    onValueChange = { cfClientId = it },
+                    value = form.cfClientId,
+                    onValueChange = viewModel::onCfClientIdChange,
                     label = { Text(stringResource(R.string.auth_cf_client_id)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                     modifier = Modifier
                       .fillMaxWidth()
-                      .bringIntoViewRequester(cfClientIdRequester)
-                      .onFocusChanged {
-                        if (it.hasFocus) {
-                          focusedField = AuthFocusField.CF_CLIENT_ID
-                        } else if (focusedField == AuthFocusField.CF_CLIENT_ID) {
-                          focusedField = null
-                        }
-                      }
+                      .bringIntoViewOnFocus(focusState, AuthFocusField.CF_CLIENT_ID)
                       .testTag("auth_cf_client_id_input"),
                   )
                   OutlinedTextField(
@@ -349,14 +293,7 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                     modifier = Modifier
                       .fillMaxWidth()
-                      .bringIntoViewRequester(cfClientSecretRequester)
-                      .onFocusChanged {
-                        if (it.hasFocus) {
-                          focusedField = AuthFocusField.CF_CLIENT_SECRET
-                        } else if (focusedField == AuthFocusField.CF_CLIENT_SECRET) {
-                          focusedField = null
-                        }
-                      }
+                      .bringIntoViewOnFocus(focusState, AuthFocusField.CF_CLIENT_SECRET)
                       .testTag("auth_cf_client_secret_input"),
                   )
                 }
@@ -367,7 +304,7 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
           Box(
             modifier = Modifier
               .fillMaxWidth()
-              .bringIntoViewRequester(connectButtonRequester)
+              .focusBringIntoViewAnchor(focusState)
               .padding(bottom = 4.dp),
           ) {
             Button(
@@ -403,7 +340,7 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
       ) {
         Column(modifier = Modifier.fillMaxWidth()) {
           TextButton(
-            onClick = { kvHelpExpanded = !kvHelpExpanded },
+            onClick = viewModel::toggleKvHelp,
             modifier = Modifier
               .fillMaxWidth()
               .testTag("auth_kv_help_toggle"),
@@ -420,12 +357,12 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
               modifier = Modifier.weight(1f),
             )
             Icon(
-              imageVector = if (kvHelpExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+              imageVector = if (form.kvHelpExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
               contentDescription = null,
             )
           }
 
-          AnimatedVisibility(visible = kvHelpExpanded) {
+          AnimatedVisibility(visible = form.kvHelpExpanded) {
             Column(
               modifier = Modifier
                 .fillMaxWidth()
@@ -433,8 +370,16 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
               verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
               Text(
-                text = stringResource(R.string.auth_kv_help_body),
+                text = "If no static API_KEY secret is configured on your Worker, pinging the server generates an " +
+                  "initial_token in Cloudflare KV. For a deployed Worker, open the Cloudflare Dashboard → " +
+                  "Storage & Databases → KV → redirect-auth-tokens and copy initial_token.",
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("auth_kv_help_dashboard_path"),
+              )
+              Text(
+                text = "Local development only (pnpm dev, --local KV):",
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
               Surface(
@@ -470,26 +415,14 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
                 }
               }
 
-              val pingSentMessage = stringResource(R.string.auth_ping_sent)
               OutlinedButton(
-                onClick = {
-                  scope.launch {
-                    isPinging = true
-                    pingStatusMessage = null
-                    val res = repository.pingForInitialToken(baseUrl, cfClientId, cfClientSecret)
-                    isPinging = false
-                    pingStatusMessage = res.fold(
-                      onSuccess = { pingSentMessage },
-                      onFailure = { it.message ?: "Ping failed." },
-                    )
-                  }
-                },
-                enabled = !isPinging && baseUrl.isNotBlank(),
+                onClick = { viewModel.pingForInitialToken(cfClientSecret) },
+                enabled = !form.isPinging && form.baseUrl.isNotBlank(),
                 modifier = Modifier
                   .fillMaxWidth()
                   .testTag("auth_ping_bootstrap_button"),
               ) {
-                if (isPinging) {
+                if (form.isPinging) {
                   CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 } else {
                   Icon(
@@ -502,9 +435,14 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
                 Text(stringResource(R.string.auth_ping_server))
               }
 
-              if (!pingStatusMessage.isNullOrBlank()) {
+              val pingMessage = when (val status = form.pingStatus) {
+                PingStatus.Sent -> stringResource(R.string.auth_ping_sent)
+                is PingStatus.Failed -> status.message
+                null -> null
+              }
+              if (pingMessage != null) {
                 Text(
-                  text = pingStatusMessage.orEmpty(),
+                  text = pingMessage,
                   style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -516,3 +454,38 @@ fun AuthScreen(session: SessionState, repository: RedirectRepository, modifier: 
     }
   }
 }
+
+/** Persistent notice for an `http://` server URL (§4.2). Cleartext is allowed for any host (D3, D12). */
+@Composable
+fun InsecureConnectionWarning(modifier: Modifier = Modifier) {
+  val semantic = LocalSemanticColors.current
+  Surface(
+    color = semantic.warningBg,
+    border = BorderStroke(1.dp, semantic.warningBorder),
+    shape = MaterialTheme.shapes.small,
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("insecure_connection_warning"),
+  ) {
+    Row(
+      modifier = Modifier.padding(10.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.Top,
+    ) {
+      Icon(
+        imageVector = Icons.Filled.WarningAmber,
+        contentDescription = null,
+        tint = semantic.warningText,
+        modifier = Modifier.size(18.dp),
+      )
+      Text(
+        text = INSECURE_CONNECTION_WARNING,
+        style = MaterialTheme.typography.bodySmall,
+        color = semantic.warningText,
+      )
+    }
+  }
+}
+
+const val INSECURE_CONNECTION_WARNING =
+  "Unencrypted connection: your API token and Zero Trust secret are sent in plain text."

@@ -65,6 +65,7 @@ import me.azraftaohid.redirect.ui.components.AccessExpiredBanner
 import me.azraftaohid.redirect.ui.components.AppBrandHeader
 import me.azraftaohid.redirect.ui.components.KvGraceWarningBanner
 import me.azraftaohid.redirect.ui.screens.auth.AuthScreen
+import me.azraftaohid.redirect.ui.screens.auth.AuthViewModel
 import me.azraftaohid.redirect.ui.screens.dashboard.DashboardScreen
 import me.azraftaohid.redirect.ui.screens.dashboard.DashboardViewModel
 import me.azraftaohid.redirect.ui.screens.settings.SettingsScreen
@@ -91,7 +92,7 @@ data class StatsRoute(val linkId: String)
  * App root. Everything below the auth gate resolves ViewModels from the current session's store, which
  * [AppViewModel] replaces (and clears) whenever the session epoch changes.
  *
- * [repository] is temporary: only [AuthScreen] and [SettingsScreen] still take it.
+ * [repository] is temporary: only [SettingsScreen] still takes it.
  */
 @Composable
 fun RedirectApp(
@@ -142,8 +143,7 @@ private fun SessionContent(
   } else if (!session.isAuthenticated) {
     Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
       AuthScreen(
-        session = session,
-        repository = repository,
+        viewModel = viewModel<AuthViewModel>(factory = viewModelFactory),
         modifier = Modifier
           .padding(innerPadding)
           .consumeWindowInsets(innerPadding),

@@ -21,7 +21,6 @@
     <string name="auth_cf_client_id">CF-Access-Client-Id</string>
     <string name="auth_cf_client_secret">CF-Access-Client-Secret</string>
     <string name="auth_kv_help_title">First-time setup? Retrieve initial_token</string>
-    <string name="auth_kv_help_body">If no static API_KEY secret is configured on your Worker, pinging the server generates an initial_token in Cloudflare KV. Retrieve it with Wrangler:</string>
     <string name="auth_copy_wrangler_cmd">Copy Wrangler Command</string>
     <string name="auth_ping_server">Ping Server to Bootstrap</string>
     <string name="auth_ping_sent">Bootstrap ping sent. Check Cloudflare KV for initial_token.</string>

@@ -36,6 +36,7 @@ import me.azraftaohid.redirect.testing.FakeHttp
 import me.azraftaohid.redirect.testing.Reply
 import me.azraftaohid.redirect.ui.components.LinkRowCard
 import me.azraftaohid.redirect.ui.screens.auth.AuthScreen
+import me.azraftaohid.redirect.ui.screens.auth.AuthViewModel
 import me.azraftaohid.redirect.ui.screens.settings.ImportLinksDialog
 import me.azraftaohid.redirect.ui.screens.settings.SettingsScreen
 import me.azraftaohid.redirect.ui.screens.settings.SettingsViewModel
@@ -76,14 +77,11 @@ class ExampleRobolectricTest {
 
   @Test
   fun authScreen_rendersAndExpandsZeroTrustAndKvHelp() {
-    val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
+    val vm = AuthViewModel(RedirectRepository(FakeCredentialStore(), RedirectApiClient()))
 
     composeTestRule.setContent {
       RedirectTheme {
-        AuthScreen(
-          session = SessionState(isBootstrapping = false),
-          repository = repo,
-        )
+        AuthScreen(viewModel = vm)
       }
     }
 
@@ -99,21 +97,65 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("auth_kv_help_toggle").performScrollTo().performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("auth_copy_wrangler_button").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("auth_kv_help_dashboard_path").performScrollTo().assertIsDisplayed()
+  }
+
+  @Test
+  fun authScreen_httpServerUrl_showsPersistentInsecureWarning() {
+    val vm = AuthViewModel(RedirectRepository(FakeCredentialStore(), RedirectApiClient()))
+
+    composeTestRule.setContent {
+      RedirectTheme {
+        AuthScreen(viewModel = vm)
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("insecure_connection_warning").assertDoesNotExist()
+    vm.onBaseUrlChange("http://192.168.1.10:8787")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("insecure_connection_warning").assertIsDisplayed()
+    vm.onBaseUrlChange("go.example.com")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("insecure_connection_warning").assertDoesNotExist()
+  }
+
+  @Test
+  fun settingsScreen_httpServer_showsPersistentInsecureWarning() {
+    val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
+    val vm = SettingsViewModel(repo)
+    val httpSession = SessionState(
+      isBootstrapping = false,
+      isAuthenticated = true,
+      config = ServerConfig(baseUrl = "http://10.0.2.2:8787", apiToken = "tok"),
+      principal = Principal(kind = "token", id = "tok_1", name = "Mobile Client"),
+    )
+
+    composeTestRule.setContent {
+      RedirectTheme {
+        SettingsScreen(
+          viewModel = vm,
+          session = httpSession,
+          repository = repo,
+          snackbarHostState = SnackbarHostState(),
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("insecure_connection_warning").assertIsDisplayed()
   }
 
   @Test
   @Config(qualifiers = "w411dp-h891dp")
   fun authScreen_focusingCfClientIdInCompactViewport_keepsFieldAndConnectButtonVisible() {
-    val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
+    val vm = AuthViewModel(RedirectRepository(FakeCredentialStore(), RedirectApiClient()))
     var viewportHeight by mutableStateOf(800.dp)
 
     composeTestRule.setContent {
       RedirectTheme {
         Box(modifier = Modifier.fillMaxWidth().height(viewportHeight)) {
-          AuthScreen(
-            session = SessionState(isBootstrapping = false),
-            repository = repo,
-          )
+          AuthScreen(viewModel = vm)
         }
       }
     }

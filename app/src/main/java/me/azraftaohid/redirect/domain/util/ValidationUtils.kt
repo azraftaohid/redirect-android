@@ -37,6 +37,10 @@ object ValidationUtils {
     return withScheme.trimEnd('/')
   }
 
+  /** True when [rawBaseUrl] (normalized as the app stores it) sends requests over unencrypted `http://` (§4.2). */
+  fun usesCleartext(rawBaseUrl: String): Boolean =
+    normalizeServerBaseUrl(rawBaseUrl).startsWith("http://", ignoreCase = true)
+
   fun validateServerBaseUrl(raw: String): String? {
     val normalized = normalizeServerBaseUrl(raw)
     if (normalized.isEmpty()) return "Server URL is required."

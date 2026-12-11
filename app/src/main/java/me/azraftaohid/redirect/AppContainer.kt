@@ -12,6 +12,7 @@ import me.azraftaohid.redirect.data.storage.CredentialStore
 import me.azraftaohid.redirect.data.storage.KeystoreCredentialStore
 import me.azraftaohid.redirect.ui.AppViewModel
 import me.azraftaohid.redirect.ui.StatsRoute
+import me.azraftaohid.redirect.ui.screens.auth.AuthViewModel
 import me.azraftaohid.redirect.ui.screens.dashboard.DashboardViewModel
 import me.azraftaohid.redirect.ui.screens.settings.SettingsViewModel
 import me.azraftaohid.redirect.ui.screens.share.ShareViewModel
@@ -38,6 +39,7 @@ class AppContainer(context: Context, credentialStore: CredentialStore? = null, h
 
   val viewModelFactory: ViewModelProvider.Factory = viewModelFactory {
     initializer { AppViewModel(repository) }
+    initializer { AuthViewModel(repository) }
     initializer { DashboardViewModel(repository) }
     initializer { ShareViewModel(repository) }
     initializer { SettingsViewModel(repository) }
