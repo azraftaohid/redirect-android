@@ -26,7 +26,7 @@ import me.azraftaohid.redirect.domain.util.ShareParser
 import me.azraftaohid.redirect.domain.util.StatsUtils
 import me.azraftaohid.redirect.domain.util.TransferUtils
 import me.azraftaohid.redirect.domain.util.ValidationUtils
-import me.azraftaohid.redirect.ui.screens.settings.SettingsViewModel
+import me.azraftaohid.redirect.ui.screens.settings.ImportViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -319,7 +319,7 @@ class ExampleUnitTest {
     } +
       (4 until 2_000).map { i -> ValidTransformedImportItem(i, ImportLinkInput(targetUrl = "https://example.com/$i")) }
 
-    val assigned = SettingsViewModel.assignClientSlugs(links)
+    val assigned = ImportViewModel.assignClientSlugs(links)
 
     assertEquals("keep", assigned[0].link.slug)
     assertEquals(links.map { it.originalIndex }, assigned.map { it.originalIndex })

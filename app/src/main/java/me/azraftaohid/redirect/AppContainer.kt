@@ -16,6 +16,7 @@ import me.azraftaohid.redirect.ui.AppViewModel
 import me.azraftaohid.redirect.ui.StatsRoute
 import me.azraftaohid.redirect.ui.screens.auth.AuthViewModel
 import me.azraftaohid.redirect.ui.screens.dashboard.DashboardViewModel
+import me.azraftaohid.redirect.ui.screens.settings.ImportViewModel
 import me.azraftaohid.redirect.ui.screens.settings.SettingsViewModel
 import me.azraftaohid.redirect.ui.screens.share.ShareViewModel
 import me.azraftaohid.redirect.ui.screens.stats.LinkStatsViewModel
@@ -51,7 +52,8 @@ class AppContainer(
     initializer { AuthViewModel(repository) }
     initializer { DashboardViewModel(repository) }
     initializer { ShareViewModel(repository) }
-    initializer { SettingsViewModel(repository) }
+    initializer { SettingsViewModel(repository, this@AppContainer.documentStore) }
+    initializer { ImportViewModel(repository, this@AppContainer.documentStore) }
     initializer { LinkStatsViewModel(createSavedStateHandle().toRoute<StatsRoute>().linkId, repository) }
   }
 }

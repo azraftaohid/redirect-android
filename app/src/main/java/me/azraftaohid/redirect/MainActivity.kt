@@ -32,7 +32,6 @@ class MainActivity : ComponentActivity() {
       RedirectTheme {
         RedirectApp(
           viewModelFactory = container.viewModelFactory,
-          repository = container.repository,
           pendingShare = pendingSharePayload,
           onConsumePendingShare = { pendingSharePayload = null },
         )

@@ -1,6 +1,5 @@
 package me.azraftaohid.redirect.ui.screens.settings
 
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -60,12 +59,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -73,9 +70,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.importer.CsvDelimiterOption
 import me.azraftaohid.redirect.domain.importer.FieldMappingMode
@@ -89,7 +83,7 @@ fun ImportLinksDialog(
   state: ImportDialogState,
   onDismiss: () -> Unit,
   onConflictModeChange: (ImportConflictMode) -> Unit,
-  onFileLoad: (fileName: String, content: String) -> Unit,
+  onFilePick: (uri: String) -> Unit,
   onToggleCustomizeV1: () -> Unit,
   onSelectJsonArrayPath: (String) -> Unit,
   onCsvOptionsChange: (CsvDelimiterOption, Boolean) -> Unit,
@@ -99,34 +93,13 @@ fun ImportLinksDialog(
   onStartImport: () -> Unit,
   onCancelImport: () -> Unit = {},
   onRetryFailedRows: () -> Unit = {},
-  onParsingStateChange: (Boolean) -> Unit = {},
 ) {
-  val context = LocalContext.current
   val semantic = LocalSemanticColors.current
-  val scope = rememberCoroutineScope()
 
   val openDocLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
   ) { uri ->
-    if (uri != null) {
-      scope.launch {
-        onParsingStateChange(true)
-        val (name, content) = withContext(Dispatchers.IO) {
-          var resolvedName = "import.json"
-          context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && cursor.moveToFirst()) {
-              resolvedName = cursor.getString(idx) ?: resolvedName
-            }
-          }
-          val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
-            it.readText()
-          }.orEmpty()
-          resolvedName to text
-        }
-        onFileLoad(name, content)
-      }
-    }
+    if (uri != null) onFilePick(uri.toString())
   }
 
   val launchPicker: () -> Unit = {
@@ -265,6 +238,21 @@ fun ImportLinksDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
+              }
+            } else if (state.isResume && result == null) {
+              Column(
+                modifier = Modifier
+                  .widthIn(max = 640.dp)
+                  .fillMaxWidth()
+                  .padding(16.dp)
+                  .testTag("import_resume_body"),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+              ) {
+                Text(
+                  text = "Resuming the interrupted import with the same slugs.",
+                  style = MaterialTheme.typography.bodyMedium,
+                )
+                StatusAndErrorsBanners(state = state, onRetryFailedRows = onRetryFailedRows)
               }
             } else if (result != null) {
               Column(
@@ -483,9 +471,7 @@ fun ImportLinksDialog(
                   }
                   Button(
                     onClick = onStartImport,
-                    enabled =
-                    state.readyLinkCount > 0 && !state.isImporting && !state.isParsingFile &&
-                      state.parseError.isNullOrBlank(),
+                    enabled = state.canStartImport,
                     modifier = Modifier
                       .height(48.dp)
                       .testTag("import_start_button"),

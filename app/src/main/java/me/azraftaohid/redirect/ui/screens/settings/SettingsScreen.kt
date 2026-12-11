@@ -57,7 +57,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,11 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import me.azraftaohid.redirect.R
-import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.util.DateUtils
 import me.azraftaohid.redirect.domain.util.ValidationUtils
@@ -86,15 +81,16 @@ import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 @Composable
 fun SettingsScreen(
   viewModel: SettingsViewModel,
+  importViewModel: ImportViewModel,
   session: SessionState,
-  repository: RedirectRepository,
   snackbarHostState: SnackbarHostState,
   modifier: Modifier = Modifier,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val importState by importViewModel.uiState.collectAsStateWithLifecycle()
+  val resumePrompt by importViewModel.resumePrompt.collectAsStateWithLifecycle()
   val clipboard = LocalClipboardManager.current
   val context = LocalContext.current
-  val scope = rememberCoroutineScope()
   val semantic = LocalSemanticColors.current
 
   var revealStoredToken by remember { mutableStateOf(false) }
@@ -103,43 +99,18 @@ fun SettingsScreen(
   val exportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/json"),
   ) { uri ->
-    if (uri != null) {
-      scope.launch {
-        val result = viewModel.buildExportJsonString()
-        result.fold(
-          onSuccess = { jsonText ->
-            val ok = withContext(Dispatchers.IO) {
-              runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                  out.write(jsonText.toByteArray(Charsets.UTF_8))
-                }
-              }.isSuccess
-            }
-            snackbarHostState.showSnackbar(
-              if (ok) "Links exported to JSON" else "Failed to write export file",
-            )
-          },
-          onFailure = { err ->
-            snackbarHostState.showSnackbar(err.message ?: "Export failed")
-          },
-        )
-      }
-    }
+    if (uri != null) viewModel.exportTo(uri.toString())
   }
 
   val principalKind = session.principal?.kind
-  val canManageTokens = principalKind == "env" || principalKind == "initial"
+  val canManageTokens = SettingsViewModel.canManageTokens(principalKind)
   val isEnvKeySession = principalKind == "env"
 
-  LaunchedEffect(canManageTokens) {
-    viewModel.loadTokensIfNeeded(canManageTokens)
-  }
-
-  val sessionActionError = uiState.sessionActionError
-  LaunchedEffect(sessionActionError) {
-    if (sessionActionError != null) {
-      viewModel.dismissSessionActionError()
-      snackbarHostState.showSnackbar(sessionActionError)
+  LaunchedEffect(viewModel) {
+    viewModel.events.collect { event ->
+      when (event) {
+        is SettingsEvent.ShowMessage -> snackbarHostState.showSnackbar(event.text)
+      }
     }
   }
 
@@ -219,12 +190,20 @@ fun SettingsScreen(
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            StatusPill(
-              label = principalLabel,
-              bg = semantic.successBg,
-              fg = semantic.successText,
-              border = semantic.successBorder,
-            )
+            if (session.principal != null) {
+              StatusPill(
+                label = principalLabel,
+                bg = semantic.successBg,
+                fg = semantic.successText,
+                border = semantic.successBorder,
+              )
+            } else {
+              PrincipalNotVerifiedRow(
+                connectivityError = session.connectivityError,
+                isReverifying = uiState.isReverifying,
+                onReverify = viewModel::reverify,
+              )
+            }
           }
 
           Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -314,7 +293,7 @@ fun SettingsScreen(
               style = MaterialTheme.typography.titleLarge,
             )
             if (canManageTokens) {
-              TextButton(onClick = { viewModel.refreshTokens(canManageTokens = true) }) {
+              TextButton(onClick = viewModel::refreshTokens) {
                 Text("Refresh")
               }
             }
@@ -565,6 +544,17 @@ fun SettingsScreen(
       }
     }
 
+    resumePrompt?.let { prompt ->
+      item(key = "resume_import") {
+        ResumeImportCard(
+          prompt = prompt,
+          enabled = !importState.isImporting,
+          onResume = importViewModel::resumePendingImport,
+          onDiscard = importViewModel::discardPendingImport,
+        )
+      }
+    }
+
     // Data Portability card
     item(key = "portability") {
       Card(
@@ -609,7 +599,8 @@ fun SettingsScreen(
           }
 
           OutlinedButton(
-            onClick = { viewModel.openImportDialog() },
+            onClick = importViewModel::openImportDialog,
+            enabled = !importState.isImporting,
             modifier = Modifier
               .fillMaxWidth()
               .height(48.dp)
@@ -780,22 +771,21 @@ fun SettingsScreen(
     )
   }
 
-  if (uiState.importState.isOpen) {
+  if (importState.isOpen) {
     ImportLinksDialog(
-      state = uiState.importState,
-      onDismiss = { viewModel.closeImportDialog() },
-      onConflictModeChange = { viewModel.setImportConflictMode(it) },
-      onFileLoad = { name, content -> viewModel.loadImportFile(name, content) },
-      onToggleCustomizeV1 = { viewModel.toggleCustomizeV1Mapping() },
-      onSelectJsonArrayPath = { viewModel.selectJsonArrayPath(it) },
-      onCsvOptionsChange = { delim, hasHeader -> viewModel.updateCsvOptions(delim, hasHeader) },
-      onFieldModeChange = { field, mode -> viewModel.updateFieldMode(field, mode) },
-      onSourceFieldChange = { field, source -> viewModel.updateSourceField(field, source) },
-      onConstantChange = { field, constant -> viewModel.updateConstantValue(field, constant) },
-      onStartImport = { viewModel.startImport() },
-      onCancelImport = { viewModel.cancelImport() },
-      onRetryFailedRows = { viewModel.retryFailedImport() },
-      onParsingStateChange = { viewModel.setParsingImportFile(it) },
+      state = importState,
+      onDismiss = importViewModel::closeImportDialog,
+      onConflictModeChange = importViewModel::setImportConflictMode,
+      onFilePick = importViewModel::onFilePicked,
+      onToggleCustomizeV1 = importViewModel::toggleCustomizeV1Mapping,
+      onSelectJsonArrayPath = importViewModel::selectJsonArrayPath,
+      onCsvOptionsChange = importViewModel::updateCsvOptions,
+      onFieldModeChange = importViewModel::updateFieldMode,
+      onSourceFieldChange = importViewModel::updateSourceField,
+      onConstantChange = importViewModel::updateConstantValue,
+      onStartImport = importViewModel::startImport,
+      onCancelImport = importViewModel::cancelImport,
+      onRetryFailedRows = importViewModel::retryFailedImport,
     )
   }
 
@@ -939,4 +929,86 @@ private fun CreateTokenDialog(
       }
     },
   )
+}
+
+@Composable
+private fun PrincipalNotVerifiedRow(connectivityError: String?, isReverifying: Boolean, onReverify: () -> Unit) {
+  val semantic = LocalSemanticColors.current
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("settings_principal_unverified"),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text(
+        text = "Not verified",
+        style = MaterialTheme.typography.bodyMedium,
+        color = semantic.warningText,
+      )
+      if (!connectivityError.isNullOrBlank()) {
+        Text(
+          text = connectivityError,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+    OutlinedButton(
+      onClick = onReverify,
+      enabled = !isReverifying,
+      modifier = Modifier.testTag("settings_reverify_button"),
+    ) {
+      if (isReverifying) {
+        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+        Spacer(Modifier.width(6.dp))
+      }
+      Text("Re-verify")
+    }
+  }
+}
+
+/** D23: an import interrupted by an automatic session end, on this server. Never resumed without the user. */
+@Composable
+private fun ResumeImportCard(prompt: ResumePrompt, enabled: Boolean, onResume: () -> Unit, onDiscard: () -> Unit) {
+  val semantic = LocalSemanticColors.current
+  Card(
+    colors = CardDefaults.cardColors(containerColor = semantic.warningBg),
+    border = BorderStroke(1.dp, semantic.warningBorder),
+    shape = MaterialTheme.shapes.large,
+    modifier = Modifier.testTag("import_resume_prompt"),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text(
+        text = "Resume import (${prompt.processedCount} of ${prompt.totalCount} rows done)",
+        style = MaterialTheme.typography.titleSmall,
+        color = semantic.warningText,
+      )
+      Text(
+        text = "Your session ended during an import. Resuming re-sends the remaining rows with the same slugs.",
+        style = MaterialTheme.typography.bodySmall,
+        color = semantic.warningText,
+      )
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+          onClick = onResume,
+          enabled = enabled,
+          modifier = Modifier.testTag("import_resume_button"),
+        ) {
+          Text("Resume")
+        }
+        TextButton(
+          onClick = onDiscard,
+          enabled = enabled,
+          modifier = Modifier.testTag("import_discard_button"),
+        ) {
+          Text("Discard")
+        }
+      }
+    }
+  }
 }

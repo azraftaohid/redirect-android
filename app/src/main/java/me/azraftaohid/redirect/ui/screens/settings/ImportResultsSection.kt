@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.model.ImportLinksResponse
+import me.azraftaohid.redirect.domain.model.ImportRowResult
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
@@ -161,7 +162,21 @@ fun ImportResultsSection(
     val dupBatchSlugs = skippedRows.filter {
       it.reason == "duplicate_in_batch"
     }.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
+    // Rows an interrupted attempt of this import already created: not pre-existing links (§6.2 step 4).
+    val interruptedSlugs = skippedRows.filter {
+      it.reason == ImportViewModel.INTERRUPTED_ATTEMPT_REASON
+    }.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
     val fallbackSkipped = if (skippedRows.isEmpty()) result.skippedSlugs else emptyList()
+
+    if (interruptedSlugs.isNotEmpty()) {
+      Text(
+        text = "Already imported (interrupted attempt) (${interruptedSlugs.size}): ${interruptedSlugs.joinToString(
+          ", ",
+        )}",
+        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+        modifier = Modifier.testTag("import_interrupted_attempt_slugs"),
+      )
+    }
 
     if (existingSlugs.isNotEmpty() || dupBatchSlugs.isNotEmpty() || fallbackSkipped.isNotEmpty()) {
       Card(
@@ -207,6 +222,10 @@ fun ImportResultsSection(
           }
         }
       }
+    }
+
+    if (result.results.isNotEmpty()) {
+      ImportResultsTable(rows = result.results)
     }
 
     if (result.errors.isNotEmpty()) {
@@ -275,3 +294,67 @@ private fun ImportStatTile(label: String, count: Int, bg: Color, fg: Color, modi
     }
   }
 }
+
+/** Every reported row with its final slug, including the client-assigned ones (§6.2 step 5). */
+@Composable
+private fun ImportResultsTable(rows: List<ImportRowResult>) {
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    shape = MaterialTheme.shapes.large,
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("import_results_table"),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Text("Links (${rows.size})", style = MaterialTheme.typography.titleSmall)
+      rows.take(MAX_RESULT_ROWS).forEach { row ->
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("import_result_row_${row.index}"),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Text(
+            text = "#${row.index + 1}",
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = row.slug?.takeIf(String::isNotBlank)?.let { "/$it" } ?: "—",
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
+            modifier = Modifier.weight(1f),
+          )
+          Text(
+            text = resultStatusLabel(row),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+      if (rows.size > MAX_RESULT_ROWS) {
+        Text(
+          text = "…and ${rows.size - MAX_RESULT_ROWS} more",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+  }
+}
+
+private fun resultStatusLabel(row: ImportRowResult): String = when {
+  row.status == "skipped" && row.reason == ImportViewModel.INTERRUPTED_ATTEMPT_REASON ->
+    "already imported (interrupted attempt)"
+
+  row.status == "skipped" && row.reason == "slug_exists" -> "skipped (already exists)"
+
+  row.status == "skipped" && row.reason == "duplicate_in_batch" -> "skipped (duplicate in batch)"
+
+  else -> row.status
+}
+
+private const val MAX_RESULT_ROWS = 200

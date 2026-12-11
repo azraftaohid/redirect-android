@@ -57,7 +57,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import kotlinx.serialization.Serializable
 import me.azraftaohid.redirect.R
-import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.util.SharedPayload
 import me.azraftaohid.redirect.domain.util.ValidationUtils
@@ -68,6 +67,7 @@ import me.azraftaohid.redirect.ui.screens.auth.AuthScreen
 import me.azraftaohid.redirect.ui.screens.auth.AuthViewModel
 import me.azraftaohid.redirect.ui.screens.dashboard.DashboardScreen
 import me.azraftaohid.redirect.ui.screens.dashboard.DashboardViewModel
+import me.azraftaohid.redirect.ui.screens.settings.ImportViewModel
 import me.azraftaohid.redirect.ui.screens.settings.SettingsScreen
 import me.azraftaohid.redirect.ui.screens.settings.SettingsViewModel
 import me.azraftaohid.redirect.ui.screens.share.ShareScreen
@@ -91,13 +91,10 @@ data class StatsRoute(val linkId: String)
 /**
  * App root. Everything below the auth gate resolves ViewModels from the current session's store, which
  * [AppViewModel] replaces (and clears) whenever the session epoch changes.
- *
- * [repository] is temporary: only [SettingsScreen] still takes it.
  */
 @Composable
 fun RedirectApp(
   viewModelFactory: ViewModelProvider.Factory,
-  repository: RedirectRepository,
   pendingShare: SharedPayload?,
   onConsumePendingShare: () -> Unit,
   modifier: Modifier = Modifier,
@@ -110,7 +107,6 @@ fun RedirectApp(
       SessionContent(
         session = uiState.session,
         viewModelFactory = viewModelFactory,
-        repository = repository,
         appViewModel = appViewModel,
         pendingShare = pendingShare,
         onConsumePendingShare = onConsumePendingShare,
@@ -125,7 +121,6 @@ fun RedirectApp(
 private fun SessionContent(
   session: SessionState,
   viewModelFactory: ViewModelProvider.Factory,
-  repository: RedirectRepository,
   appViewModel: AppViewModel,
   pendingShare: SharedPayload?,
   onConsumePendingShare: () -> Unit,
@@ -156,6 +151,7 @@ private fun SessionContent(
     val dashboardVm: DashboardViewModel = viewModel(factory = viewModelFactory)
     val shareVm: ShareViewModel = viewModel(factory = viewModelFactory)
     val settingsVm: SettingsViewModel = viewModel(factory = viewModelFactory)
+    val importVm: ImportViewModel = viewModel(factory = viewModelFactory)
 
     val currentOnConsumePendingShare by rememberUpdatedState(onConsumePendingShare)
     LaunchedEffect(pendingShare) {
@@ -356,8 +352,8 @@ private fun SessionContent(
                 composable<SettingsRoute> {
                   SettingsScreen(
                     viewModel = settingsVm,
+                    importViewModel = importVm,
                     session = session,
-                    repository = repository,
                     snackbarHostState = snackbarHostState,
                   )
                 }

@@ -11,33 +11,36 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
+import me.azraftaohid.redirect.domain.model.ImportConflictMode
+import me.azraftaohid.redirect.domain.model.ImportInterruptedException
+import me.azraftaohid.redirect.domain.model.ImportLinkInput
 import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.model.Principal
 import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.platform.QrCodes
+import me.azraftaohid.redirect.testing.FakeDocumentStore
 import me.azraftaohid.redirect.testing.FakeHttp
 import me.azraftaohid.redirect.testing.Reply
 import me.azraftaohid.redirect.ui.components.LinkRowCard
 import me.azraftaohid.redirect.ui.screens.auth.AuthScreen
 import me.azraftaohid.redirect.ui.screens.auth.AuthViewModel
 import me.azraftaohid.redirect.ui.screens.settings.ImportLinksDialog
+import me.azraftaohid.redirect.ui.screens.settings.ImportViewModel
 import me.azraftaohid.redirect.ui.screens.settings.SettingsScreen
 import me.azraftaohid.redirect.ui.screens.settings.SettingsViewModel
 import me.azraftaohid.redirect.ui.screens.share.ShareScreen
@@ -51,7 +54,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -123,7 +125,8 @@ class ExampleRobolectricTest {
   @Test
   fun settingsScreen_httpServer_showsPersistentInsecureWarning() {
     val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
-    val vm = SettingsViewModel(repo)
+    val vm = SettingsViewModel(repo, FakeDocumentStore())
+    val importVm = ImportViewModel(repo, FakeDocumentStore())
     val httpSession = SessionState(
       isBootstrapping = false,
       isAuthenticated = true,
@@ -135,8 +138,8 @@ class ExampleRobolectricTest {
       RedirectTheme {
         SettingsScreen(
           viewModel = vm,
+          importViewModel = importVm,
           session = httpSession,
-          repository = repo,
           snackbarHostState = SnackbarHostState(),
         )
       }
@@ -258,7 +261,8 @@ class ExampleRobolectricTest {
   @Test
   fun settingsScreen_customToken_showsRestrictedNoticeAndHidesManagementButtons() {
     val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
-    val vm = SettingsViewModel(repo)
+    val vm = SettingsViewModel(repo, FakeDocumentStore())
+    val importVm = ImportViewModel(repo, FakeDocumentStore())
     val customSession = SessionState(
       isBootstrapping = false,
       isAuthenticated = true,
@@ -270,8 +274,8 @@ class ExampleRobolectricTest {
       RedirectTheme {
         SettingsScreen(
           viewModel = vm,
+          importViewModel = importVm,
           session = customSession,
-          repository = repo,
           snackbarHostState = SnackbarHostState(),
         )
       }
@@ -288,7 +292,8 @@ class ExampleRobolectricTest {
   @Test
   fun settingsScreen_envKeySession_showsLockdownBannerAndHidesCreationButtons() {
     val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
-    val vm = SettingsViewModel(repo)
+    val vm = SettingsViewModel(repo, FakeDocumentStore())
+    val importVm = ImportViewModel(repo, FakeDocumentStore())
     val envSession = SessionState(
       isBootstrapping = false,
       isAuthenticated = true,
@@ -300,8 +305,8 @@ class ExampleRobolectricTest {
       RedirectTheme {
         SettingsScreen(
           viewModel = vm,
+          importViewModel = importVm,
           session = envSession,
-          repository = repo,
           snackbarHostState = SnackbarHostState(),
         )
       }
@@ -316,23 +321,27 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun settingsViewModel_loadsCsvIntoDynamicImporterAndRendersMapping() {
+  fun importViewModel_loadsCsvIntoDynamicImporterAndRendersMapping() {
     val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
-    val vm = SettingsViewModel(repo)
-    vm.openImportDialog()
-    vm.loadImportFile(
-      fileName = "links.csv",
-      rawText = "url,slug\nhttps://example.com/a,alpha\nhttps://example.com/b,beta",
+    val docs = FakeDocumentStore()
+    docs.put(
+      "content://doc/links.csv",
+      "links.csv",
+      "url,slug\nhttps://example.com/a,alpha\nhttps://example.com/b,beta",
     )
+    val vm = ImportViewModel(repo, docs)
+    vm.openImportDialog()
+    vm.onFilePicked("content://doc/links.csv")
+    awaitImportIdle(vm)
 
-    val state = vm.uiState.value.importState
+    val state = vm.uiState.value
     composeTestRule.setContent {
       RedirectTheme {
         ImportLinksDialog(
           state = state,
           onDismiss = {},
           onConflictModeChange = {},
-          onFileLoad = { _, _ -> },
+          onFilePick = {},
           onToggleCustomizeV1 = {},
           onSelectJsonArrayPath = {},
           onCsvOptionsChange = { _, _ -> },
@@ -357,24 +366,73 @@ class ExampleRobolectricTest {
   }
 
   @Test
+  fun settingsScreen_pendingImportOnThisServer_showsResumePrompt() {
+    val stale = ServerConfig(baseUrl = "https://go.example.com", apiToken = "tok-1", tokenSetAtMillis = 1L)
+    var importCalls = 0
+    val http = FakeHttp { rec ->
+      when (rec.path) {
+        FakeHttp.IMPORT -> if (++importCalls == 1) Reply(200, "{}") else FakeHttp.error(401)
+        else -> FakeHttp.principal(kind = "token", id = "tok_1")
+      }
+    }
+    val repo = RedirectRepository(FakeCredentialStore(stale), http.apiClient())
+    val items = (0 until 250).map { ImportLinkInput(slug = "s$it", targetUrl = "https://example.com/$it") }
+    runBlocking {
+      repo.ensureBootstrapped()
+      try {
+        repo.importLinks(items, ImportConflictMode.SKIP)
+      } catch (_: ImportInterruptedException) {
+        // Expected: the 401 on chunk 2 ends the session and records the pending import.
+      }
+      repo.connect("https://go.example.com", "tok-2", "", "")
+    }
+    val vm = SettingsViewModel(repo, FakeDocumentStore())
+    val importVm = ImportViewModel(repo, FakeDocumentStore())
+    val session = repo.session.value
+
+    composeTestRule.setContent {
+      RedirectTheme {
+        SettingsScreen(
+          viewModel = vm,
+          importViewModel = importVm,
+          session = session,
+          snackbarHostState = SnackbarHostState(),
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_list").performScrollToNode(hasTestTag("import_resume_prompt"))
+    composeTestRule.onNodeWithText("Resume import (200 of 250 rows done)").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("import_discard_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("import_resume_prompt").assertDoesNotExist()
+    assertEquals("nothing resumes by itself", 2, importCalls)
+  }
+
+  @Test
   @Config(qualifiers = "w900dp-h900dp")
   fun importLinksDialog_tabletWidth_rendersTwoPaneMappingAndPreviewSimultaneously() {
     val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
-    val vm = SettingsViewModel(repo)
-    vm.openImportDialog()
-    vm.loadImportFile(
-      fileName = "links.csv",
-      rawText = "url,slug\nhttps://example.com/a,alpha\nhttps://example.com/b,beta",
+    val docs = FakeDocumentStore()
+    docs.put(
+      "content://doc/links.csv",
+      "links.csv",
+      "url,slug\nhttps://example.com/a,alpha\nhttps://example.com/b,beta",
     )
+    val vm = ImportViewModel(repo, docs)
+    vm.openImportDialog()
+    vm.onFilePicked("content://doc/links.csv")
+    awaitImportIdle(vm)
 
-    val state = vm.uiState.value.importState
+    val state = vm.uiState.value
     composeTestRule.setContent {
       RedirectTheme {
         ImportLinksDialog(
           state = state,
           onDismiss = {},
           onConflictModeChange = {},
-          onFileLoad = { _, _ -> },
+          onFilePick = {},
           onToggleCustomizeV1 = {},
           onSelectJsonArrayPath = {},
           onCsvOptionsChange = { _, _ -> },
@@ -393,42 +451,9 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("import_start_button").assertIsDisplayed()
   }
 
-  @Test
-  fun settingsViewModel_retryAfterInterruptedImport_resendsTheSameClientSlugs() {
-    var importCalls = 0
-    val http = FakeHttp { rec ->
-      when (rec.path) {
-        FakeHttp.IMPORT -> if (++importCalls == 1) throw IOException("connection reset") else Reply(200, "{}")
-        else -> FakeHttp.principal()
-      }
-    }
-    val repo = RedirectRepository(FakeCredentialStore(), http.apiClient())
-    assertTrue(runBlocking { repo.connect("https://go.example.com", "tok", "", "") }.isSuccess)
-    val vm = SettingsViewModel(repo)
-    vm.openImportDialog()
-    vm.loadImportFile(fileName = "links.csv", rawText = "url\nhttps://example.com/a\nhttps://example.com/b")
-
-    vm.startImport()
-    awaitImportIdle(vm)
-    assertTrue(vm.uiState.value.importState.canRetryFailedImport)
-    vm.retryFailedImport()
-    awaitImportIdle(vm)
-
-    val sent = http.calls(FakeHttp.IMPORT).map { rec ->
-      Json.parseToJsonElement(rec.body).jsonObject["links"]!!.jsonArray.map {
-        it.jsonObject["slug"]!!.jsonPrimitive.content
-      }
-    }
-    assertEquals(2, sent.size)
-    assertEquals("a retry must re-send the same client slugs", sent[0], sent[1])
-    assertEquals(2, sent[0].toSet().size)
-    sent[0].forEach { assertEquals(8, it.length) }
-    assertEquals(sent[0], vm.uiState.value.importState.uploadItems.map { it.link.slug })
-  }
-
-  private fun awaitImportIdle(vm: SettingsViewModel) {
+  private fun awaitImportIdle(vm: ImportViewModel) {
     val deadline = System.currentTimeMillis() + 5_000
-    while (vm.uiState.value.importState.isImporting) {
+    while (vm.uiState.value.let { it.isParsingFile || it.isTransforming || it.isImporting }) {
       check(System.currentTimeMillis() < deadline) { "import did not finish" }
       shadowOf(Looper.getMainLooper()).idle()
       Thread.sleep(10)

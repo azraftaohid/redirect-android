@@ -13,10 +13,9 @@ import java.io.File
  * in [deferredRules] with the migration step that enables it.
  */
 class ArchitectureTest {
-  private val enabledRules = setOf("R2", "R3", "R4", "R5", "R6", "R7", "R10")
+  private val enabledRules = setOf("R2", "R3", "R4", "R5", "R6", "R7", "R8", "R10")
 
   private val deferredRules = mapOf(
-    "R8" to "Step 6: RedirectApp, AuthScreen and SettingsScreen drop the temporary repository parameter",
     "R9" to "Step 6: generic catches and runCatching in ui/ and data/repository/ are replaced",
   )
 
