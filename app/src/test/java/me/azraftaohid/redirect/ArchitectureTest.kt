@@ -13,11 +13,10 @@ import java.io.File
  * in [deferredRules] with the migration step that enables it.
  */
 class ArchitectureTest {
-  private val enabledRules = setOf("R2", "R3", "R4", "R5", "R6", "R7", "R8", "R10")
+  private val enabledRules = setOf("R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10")
 
-  private val deferredRules = mapOf(
-    "R9" to "Step 6: generic catches and runCatching in ui/ and data/repository/ are replaced",
-  )
+  /** Rule ID to the migration step that enables it. Empty since Step 6: all of R2–R10 are enforced. */
+  private val deferredRules = emptyMap<String, String>()
 
   private class Check(val label: String, val pattern: Regex)
 

@@ -30,11 +30,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -154,6 +156,44 @@ fun LinkStatsScreen(
     if (stats == null) return
     val link = stats.link
     val isExpired = DateUtils.isLinkExpired(link.expiresAt)
+
+    // Loading and errors stay visible over the stale data on screen (§5.3).
+    if (uiState.isLoading) {
+      LinearProgressIndicator(
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("stats_loading_indicator"),
+      )
+    }
+    if (error != null) {
+      Surface(
+        color = semantic.dangerBg,
+        border = BorderStroke(1.dp, semantic.dangerBorder),
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 8.dp)
+          .testTag("stats_inline_error"),
+      ) {
+        Row(
+          modifier = Modifier.padding(start = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = error,
+            style = MaterialTheme.typography.bodySmall,
+            color = semantic.dangerText,
+            modifier = Modifier.weight(1f),
+          )
+          TextButton(onClick = viewModel::refresh) {
+            Text("Retry")
+          }
+          TextButton(onClick = viewModel::dismissError) {
+            Text("Dismiss")
+          }
+        }
+      }
+    }
 
     LazyColumn(
       modifier = Modifier.fillMaxSize(),

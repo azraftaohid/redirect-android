@@ -50,10 +50,14 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,23 +104,27 @@ fun LinkFormSheet(
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val semantic = LocalSemanticColors.current
 
-  var targetUrl by remember(existingLink, initialTargetUrl) {
+  // Drafts survive rotation and process death (§5.3); they reset when the sheet opens for another link.
+  val draftKey = existingLink?.id
+  var targetUrl by rememberSaveable(draftKey, initialTargetUrl) {
     mutableStateOf(existingLink?.targetUrl ?: initialTargetUrl)
   }
-  var title by remember(existingLink) { mutableStateOf(existingLink?.title.orEmpty()) }
-  var slug by remember(existingLink) { mutableStateOf(existingLink?.slug.orEmpty()) }
-  var statusCode by remember(existingLink) {
+  var title by rememberSaveable(draftKey) { mutableStateOf(existingLink?.title.orEmpty()) }
+  var slug by rememberSaveable(draftKey) { mutableStateOf(existingLink?.slug.orEmpty()) }
+  var statusCode by rememberSaveable(draftKey) {
     mutableIntStateOf(existingLink?.statusCode ?: ValidationUtils.DEFAULT_STATUS_CODE)
   }
-  var isActive by remember(existingLink) { mutableStateOf(existingLink?.isActive ?: true) }
-  var forwardQuery by remember(existingLink) { mutableStateOf(existingLink?.forwardQuery ?: true) }
-  var tags by remember(existingLink) { mutableStateOf(existingLink?.tags ?: emptyList()) }
-  var tagDraft by remember { mutableStateOf("") }
-  var expiresAtIso by remember(existingLink) { mutableStateOf(existingLink?.expiresAt) }
+  var isActive by rememberSaveable(draftKey) { mutableStateOf(existingLink?.isActive ?: true) }
+  var forwardQuery by rememberSaveable(draftKey) { mutableStateOf(existingLink?.forwardQuery ?: true) }
+  var tags by rememberSaveable(draftKey, saver = stringListStateSaver) {
+    mutableStateOf(existingLink?.tags ?: emptyList())
+  }
+  var tagDraft by rememberSaveable(draftKey) { mutableStateOf("") }
+  var expiresAtIso by rememberSaveable(draftKey) { mutableStateOf(existingLink?.expiresAt) }
   var localError by remember { mutableStateOf<String?>(null) }
 
-  var showDatePicker by remember { mutableStateOf(false) }
-  var pendingSelectedUtcDayMillis by remember { mutableStateOf<Long?>(null) }
+  var showDatePicker by rememberSaveable { mutableStateOf(false) }
+  var pendingSelectedUtcDayMillis by rememberSaveable { mutableStateOf<Long?>(null) }
 
   val focusState = rememberFocusBringIntoViewState<LinkFormFocusField>(revealAnchorFor = {
     it ==
@@ -624,3 +632,8 @@ fun LinkFormSheet(
     )
   }
 }
+
+private val stringListStateSaver: Saver<MutableState<List<String>>, Any> = listSaver(
+  save = { it.value },
+  restore = { mutableStateOf(it) },
+)

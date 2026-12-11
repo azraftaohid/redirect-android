@@ -3,13 +3,13 @@ package me.azraftaohid.redirect.ui.screens.share
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.azraftaohid.redirect.data.repository.RedirectRepository
@@ -17,6 +17,7 @@ import me.azraftaohid.redirect.domain.model.CreateLinkRequest
 import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.util.SharedPayload
 import me.azraftaohid.redirect.domain.util.ValidationUtils
+import me.azraftaohid.redirect.domain.util.runSuspendCatching
 
 data class ShareUiState(
   val url: String = "",
@@ -37,8 +38,9 @@ class ShareViewModel(private val repository: RedirectRepository) : ViewModel() {
   private val _uiState = MutableStateFlow(ShareUiState())
   val uiState: StateFlow<ShareUiState> = _uiState.asStateFlow()
 
-  private val _events = MutableSharedFlow<ShareEvent>()
-  val events: SharedFlow<ShareEvent> = _events.asSharedFlow()
+  // Buffered: a "…AndCopied" event survives while the screen is not collecting (§5.3).
+  private val _events = Channel<ShareEvent>(Channel.BUFFERED)
+  val events: Flow<ShareEvent> = _events.receiveAsFlow()
 
   private var duplicateJob: Job? = null
 
@@ -100,31 +102,23 @@ class ShareViewModel(private val repository: RedirectRepository) : ViewModel() {
 
     viewModelScope.launch {
       _uiState.update { it.copy(isSubmitting = true, error = null) }
-      try {
-        val created = repository.createLink(
+      runSuspendCatching {
+        repository.createLink(
           CreateLinkRequest(
             targetUrl = normalized,
             slug = slugTrimmed.ifEmpty { null },
             title = state.title.trim().ifEmpty { null },
           ),
         )
-        val shortUrl = ValidationUtils.buildShortUrl(serverBase, created.slug)
-        _uiState.update {
-          it.copy(
-            isSubmitting = false,
-            createdLink = created,
-            error = null,
-          )
-        }
-        _events.emit(ShareEvent.CreatedAndCopied(shortUrl))
-      } catch (e: Exception) {
-        _uiState.update {
-          it.copy(
-            isSubmitting = false,
-            error = e.message ?: "Failed to create short link.",
-          )
-        }
       }
+        .onSuccess { created ->
+          val shortUrl = ValidationUtils.buildShortUrl(serverBase, created.slug)
+          _uiState.update { it.copy(isSubmitting = false, createdLink = created, error = null) }
+          _events.send(ShareEvent.CreatedAndCopied(shortUrl))
+        }
+        .onFailure { e ->
+          _uiState.update { it.copy(isSubmitting = false, error = e.message ?: "Failed to create short link.") }
+        }
     }
   }
 
@@ -139,17 +133,9 @@ class ShareViewModel(private val repository: RedirectRepository) : ViewModel() {
     duplicateJob = viewModelScope.launch {
       if (!immediate) delay(350)
       _uiState.update { it.copy(isCheckingDuplicate = true) }
-      try {
-        val result = repository.listLinks(targetUrl = normalized, limit = 1)
-        _uiState.update {
-          it.copy(
-            isCheckingDuplicate = false,
-            existingMatch = result.data.firstOrNull(),
-          )
-        }
-      } catch (_: Exception) {
-        _uiState.update { it.copy(isCheckingDuplicate = false) }
-      }
+      // The duplicate hint is best effort: a failure only hides it.
+      val match = runSuspendCatching { repository.listLinks(targetUrl = normalized, limit = 1) }.getOrNull()
+      _uiState.update { it.copy(isCheckingDuplicate = false, existingMatch = match?.data?.firstOrNull()) }
     }
   }
 }

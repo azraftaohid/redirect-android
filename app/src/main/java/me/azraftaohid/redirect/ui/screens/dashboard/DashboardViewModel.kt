@@ -3,13 +3,13 @@ package me.azraftaohid.redirect.ui.screens.dashboard
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.azraftaohid.redirect.data.repository.RedirectRepository
@@ -19,6 +19,7 @@ import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.model.LinkSortOption
 import me.azraftaohid.redirect.domain.model.StatusFilter
 import me.azraftaohid.redirect.domain.util.ValidationUtils
+import me.azraftaohid.redirect.domain.util.runSuspendCatching
 
 data class DashboardUiState(
   val links: List<LinkRecord> = emptyList(),
@@ -55,17 +56,29 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
   private val _uiState = MutableStateFlow(DashboardUiState())
   val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
 
-  private val _events = MutableSharedFlow<DashboardEvent>()
-  val events: SharedFlow<DashboardEvent> = _events.asSharedFlow()
+  // Buffered: a "…AndCopied" event survives while the screen is not collecting (§5.3).
+  private val _events = Channel<DashboardEvent>(Channel.BUFFERED)
+  val events: Flow<DashboardEvent> = _events.receiveAsFlow()
 
   private var searchDebounceJob: Job? = null
 
+  /** The one list request in flight; each new fetch cancels it (§5.3). */
+  private var fetchJob: Job? = null
+
+  /** Set by a create: the refresh it triggers shows the first page, where the new link is. */
+  private var showFirstPageOnNextRefresh = false
+
   init {
+    // Every successful mutation bumps linksVersion, which is the only refresh after create, patch or delete.
     viewModelScope.launch {
       var lastSeenVersion = repository.linksVersion.value
       repository.linksVersion.collect { version ->
         if (version != lastSeenVersion) {
           lastSeenVersion = version
+          if (showFirstPageOnNextRefresh) {
+            showFirstPageOnNextRefresh = false
+            _uiState.update { it.copy(offset = 0) }
+          }
           fetchLinks(isRefresh = false)
         }
       }
@@ -73,9 +86,7 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
   }
 
   fun loadInitialIfNeeded() {
-    if (_uiState.value.links.isEmpty() && _uiState.value.isLoading) {
-      fetchLinks(isRefresh = false)
-    }
+    if (fetchJob == null) fetchLinks(isRefresh = false)
   }
 
   fun refresh() {
@@ -97,30 +108,28 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
     }
     viewModelScope.launch {
       _uiState.update { it.copy(isQuickShortening = true, quickError = null) }
-      try {
-        val created = repository.createLink(CreateLinkRequest(targetUrl = normalized))
-        val shortUrl = ValidationUtils.buildShortUrl(serverBase, created.slug)
-        _uiState.update { it.copy(quickUrl = "", isQuickShortening = false, offset = 0) }
-        _events.emit(DashboardEvent.LinkShortenedAndCopied(created, shortUrl))
-        fetchLinks(isRefresh = false)
-      } catch (e: Exception) {
-        _uiState.update {
-          it.copy(
-            isQuickShortening = false,
-            quickError = e.message ?: "Failed to shorten link.",
-          )
+      showFirstPageOnNextRefresh = true
+      runSuspendCatching { repository.createLink(CreateLinkRequest(targetUrl = normalized)) }
+        .onSuccess { created ->
+          val shortUrl = ValidationUtils.buildShortUrl(serverBase, created.slug)
+          _uiState.update { it.copy(quickUrl = "", isQuickShortening = false) }
+          _events.send(DashboardEvent.LinkShortenedAndCopied(created, shortUrl))
         }
-      }
+        .onFailure { e ->
+          showFirstPageOnNextRefresh = false
+          _uiState.update { it.copy(isQuickShortening = false, quickError = e.message ?: "Failed to shorten link.") }
+        }
     }
   }
 
   fun onSearchQueryChange(query: String) {
-    _uiState.update { it.copy(searchQuery = query) }
+    val clamped = query.take(ValidationUtils.MAX_SEARCH_LENGTH)
+    _uiState.update { it.copy(searchQuery = clamped) }
     searchDebounceJob?.cancel()
     searchDebounceJob = viewModelScope.launch {
       delay(400L)
       _uiState.update { it.copy(offset = 0) }
-      fetchLinks(isRefresh = false, searchOverride = query)
+      fetchLinks(isRefresh = false, searchOverride = clamped)
     }
   }
 
@@ -183,21 +192,21 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
   fun toggleLinkActive(link: LinkRecord, nextActive: Boolean) {
     viewModelScope.launch {
       _uiState.update { it.copy(togglingIds = it.togglingIds + link.id) }
-      try {
-        val updated = repository.patchLink(
-          id = link.id,
-          patch = LinkPatch(isActive = nextActive, hasIsActive = true),
-        )
-        _uiState.update { state ->
-          state.copy(
-            togglingIds = state.togglingIds - link.id,
-            links = state.links.map { if (it.id == updated.id) updated else it },
-          )
-        }
-      } catch (e: Exception) {
-        _uiState.update { it.copy(togglingIds = it.togglingIds - link.id) }
-        _events.emit(DashboardEvent.ShowMessage(e.message ?: "Failed to update link status."))
+      runSuspendCatching {
+        repository.patchLink(id = link.id, patch = LinkPatch(isActive = nextActive, hasIsActive = true))
       }
+        .onSuccess { updated ->
+          _uiState.update { state ->
+            state.copy(
+              togglingIds = state.togglingIds - link.id,
+              links = state.links.map { if (it.id == updated.id) updated else it },
+            )
+          }
+        }
+        .onFailure { e ->
+          _uiState.update { it.copy(togglingIds = it.togglingIds - link.id) }
+          _events.send(DashboardEvent.ShowMessage(e.message ?: "Failed to update link status."))
+        }
     }
   }
 
@@ -234,46 +243,38 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
   fun createFromForm(request: CreateLinkRequest) {
     viewModelScope.launch {
       _uiState.update { it.copy(isFormSubmitting = true, formError = null) }
-      try {
-        val created = repository.createLink(request)
-        val shortUrl = ValidationUtils.buildShortUrl(repository.session.value.config.baseUrl, created.slug)
-        _uiState.update {
-          it.copy(
-            isFormOpen = false,
-            isFormSubmitting = false,
-            quickUrl = "",
-            offset = 0,
-          )
+      showFirstPageOnNextRefresh = true
+      runSuspendCatching { repository.createLink(request) }
+        .onSuccess { created ->
+          val shortUrl = ValidationUtils.buildShortUrl(repository.session.value.config.baseUrl, created.slug)
+          _uiState.update { it.copy(isFormOpen = false, isFormSubmitting = false, quickUrl = "") }
+          _events.send(DashboardEvent.LinkShortenedAndCopied(created, shortUrl))
         }
-        _events.emit(DashboardEvent.LinkShortenedAndCopied(created, shortUrl))
-        fetchLinks(isRefresh = false)
-      } catch (e: Exception) {
-        _uiState.update {
-          it.copy(isFormSubmitting = false, formError = e.message ?: "Failed to create link.")
+        .onFailure { e ->
+          showFirstPageOnNextRefresh = false
+          _uiState.update { it.copy(isFormSubmitting = false, formError = e.message ?: "Failed to create link.") }
         }
-      }
     }
   }
 
   fun patchFromForm(id: String, patch: LinkPatch) {
     viewModelScope.launch {
       _uiState.update { it.copy(isFormSubmitting = true, formError = null) }
-      try {
-        val updated = repository.patchLink(id, patch)
-        _uiState.update { state ->
-          state.copy(
-            isFormOpen = false,
-            isFormSubmitting = false,
-            formTargetLink = null,
-            links = state.links.map { if (it.id == updated.id) updated else it },
-          )
+      runSuspendCatching { repository.patchLink(id, patch) }
+        .onSuccess { updated ->
+          _uiState.update { state ->
+            state.copy(
+              isFormOpen = false,
+              isFormSubmitting = false,
+              formTargetLink = null,
+              links = state.links.map { if (it.id == updated.id) updated else it },
+            )
+          }
+          _events.send(DashboardEvent.ShowMessage("Updated /${updated.slug}"))
         }
-        _events.emit(DashboardEvent.ShowMessage("Updated /${updated.slug}"))
-      } catch (e: Exception) {
-        _uiState.update {
-          it.copy(isFormSubmitting = false, formError = e.message ?: "Failed to update link.")
+        .onFailure { e ->
+          _uiState.update { it.copy(isFormSubmitting = false, formError = e.message ?: "Failed to update link.") }
         }
-      }
     }
   }
 
@@ -297,22 +298,23 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
     val target = _uiState.value.deleteTargetLink ?: return
     viewModelScope.launch {
       _uiState.update { it.copy(isDeleting = true) }
-      try {
-        repository.deleteLink(target.id)
-        _uiState.update { it.copy(deleteTargetLink = null, isDeleting = false) }
-        _events.emit(DashboardEvent.ShowMessage("Deleted /${target.slug}"))
-        fetchLinks(isRefresh = false)
-      } catch (e: Exception) {
-        _uiState.update { it.copy(deleteTargetLink = null, isDeleting = false) }
-        _events.emit(DashboardEvent.ShowMessage(e.message ?: "Failed to delete link."))
-      }
+      runSuspendCatching { repository.deleteLink(target.id) }
+        .onSuccess {
+          _uiState.update { it.copy(deleteTargetLink = null, isDeleting = false) }
+          _events.send(DashboardEvent.ShowMessage("Deleted /${target.slug}"))
+        }
+        .onFailure { e ->
+          _uiState.update { it.copy(deleteTargetLink = null, isDeleting = false) }
+          _events.send(DashboardEvent.ShowMessage(e.message ?: "Failed to delete link."))
+        }
     }
   }
 
   private fun fetchLinks(isRefresh: Boolean, searchOverride: String? = null) {
+    fetchJob?.cancel()
     val state = _uiState.value
     val effectiveSearch = searchOverride ?: state.searchQuery
-    viewModelScope.launch {
+    fetchJob = viewModelScope.launch {
       _uiState.update {
         it.copy(
           isLoading = !isRefresh && it.links.isEmpty(),
@@ -320,15 +322,29 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
           error = null,
         )
       }
-      try {
-        val res = repository.listLinks(
-          search = effectiveSearch,
-          tag = state.activeTag,
-          statusFilter = state.statusFilter,
-          sortOption = state.sortOption,
-          limit = ValidationUtils.PAGE_SIZE,
-          offset = state.offset,
-        )
+      var offset = state.offset
+      while (true) {
+        val result = runSuspendCatching {
+          repository.listLinks(
+            search = effectiveSearch,
+            tag = state.activeTag,
+            statusFilter = state.statusFilter,
+            sortOption = state.sortOption,
+            limit = ValidationUtils.PAGE_SIZE,
+            offset = offset,
+          )
+        }
+        val res = result.getOrElse { e ->
+          _uiState.update {
+            it.copy(isLoading = false, isRefreshing = false, error = e.message ?: "Failed to load links.")
+          }
+          return@launch
+        }
+        if (res.data.isEmpty() && offset > 0) {
+          // For example a delete emptied the last page: step back one page.
+          offset = maxOf(0, offset - ValidationUtils.PAGE_SIZE)
+          continue
+        }
         _uiState.update {
           it.copy(
             links = res.data,
@@ -340,14 +356,7 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
             error = null,
           )
         }
-      } catch (e: Exception) {
-        _uiState.update {
-          it.copy(
-            isLoading = false,
-            isRefreshing = false,
-            error = e.message ?: "Failed to load links.",
-          )
-        }
+        return@launch
       }
     }
   }

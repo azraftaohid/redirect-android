@@ -57,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,7 +95,7 @@ fun SettingsScreen(
   val semantic = LocalSemanticColors.current
 
   var revealStoredToken by remember { mutableStateOf(false) }
-  var showZeroTrustEditDialog by remember { mutableStateOf(false) }
+  var showZeroTrustEditDialog by rememberSaveable { mutableStateOf(false) }
 
   val exportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -790,12 +791,9 @@ fun SettingsScreen(
   }
 
   if (showZeroTrustEditDialog) {
-    var cfId by remember(session.config.cfAccessClientId) {
-      mutableStateOf(session.config.cfAccessClientId)
-    }
-    var cfSecret by remember(session.config.cfAccessClientSecret) {
-      mutableStateOf(session.config.cfAccessClientSecret)
-    }
+    // Drafts survive rotation (§5.3). The secret stays in the composable and reaches the ViewModel on save.
+    var cfId by rememberSaveable { mutableStateOf(session.config.cfAccessClientId) }
+    var cfSecret by rememberSaveable { mutableStateOf(session.config.cfAccessClientSecret) }
     AlertDialog(
       onDismissRequest = { showZeroTrustEditDialog = false },
       title = { Text(stringResource(R.string.auth_zero_trust_title)) },
@@ -867,8 +865,8 @@ private fun CreateTokenDialog(
   onCreate: (name: String, expiresAtIso: String?) -> Unit,
 ) {
   val semantic = LocalSemanticColors.current
-  var name by remember { mutableStateOf("") }
-  var expiryOption by remember { mutableStateOf<Int?>(null) } // null = never, else days
+  var name by rememberSaveable { mutableStateOf("") }
+  var expiryOption by rememberSaveable { mutableStateOf<Int?>(null) } // null = never, else days
 
   AlertDialog(
     onDismissRequest = { if (!isSubmitting) onDismiss() },

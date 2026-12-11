@@ -219,16 +219,9 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
     val normalizedUrl = ValidationUtils.normalizeServerBaseUrl(rawBaseUrl)
     val urlErr = ValidationUtils.validateServerBaseUrl(normalizedUrl)
     if (urlErr != null) return Result.failure(IllegalArgumentException(urlErr))
-    return try {
-      api.bootstrapInitialTokenPing(normalizedUrl, cfClientId, cfClientSecret)
-      _session.update { it.copy(accessExpired = false) }
-      Result.success(Unit)
-    } catch (e: AccessSessionExpiredException) {
-      _session.update { it.copy(accessExpired = true) }
-      Result.failure(e)
-    } catch (e: Exception) {
-      Result.failure(e)
-    }
+    return runSuspendCatching { api.bootstrapInitialTokenPing(normalizedUrl, cfClientId, cfClientSecret) }
+      .onSuccess { _session.update { it.copy(accessExpired = false) } }
+      .onFailure { e -> if (e is AccessSessionExpiredException) _session.update { it.copy(accessExpired = true) } }
   }
 
   /**
