@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -63,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -322,19 +325,21 @@ fun LinkFormSheet(
 
       // Switches
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .toggleable(value = isActive, role = Role.Switch, onValueChange = { isActive = it })
+          .testTag("form_active_switch"),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(stringResource(R.string.form_active_label), style = MaterialTheme.typography.bodyLarge)
-        Switch(
-          checked = isActive,
-          onCheckedChange = { isActive = it },
-          modifier = Modifier.testTag("form_active_switch"),
-        )
+        Switch(checked = isActive, onCheckedChange = null)
       }
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .toggleable(value = forwardQuery, role = Role.Switch, onValueChange = { forwardQuery = it })
+          .testTag("form_forward_query_switch"),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -354,11 +359,7 @@ fun LinkFormSheet(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
-        Switch(
-          checked = forwardQuery,
-          onCheckedChange = { forwardQuery = it },
-          modifier = Modifier.testTag("form_forward_query_switch"),
-        )
+        Switch(checked = forwardQuery, onCheckedChange = null)
       }
 
       // Tags editor
@@ -538,7 +539,7 @@ fun LinkFormSheet(
           enabled = !isSubmitting,
           modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .heightIn(min = 48.dp)
             .testTag("form_submit_button"),
         ) {
           if (isSubmitting) {

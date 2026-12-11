@@ -1,5 +1,6 @@
 package me.azraftaohid.redirect.ui.screens.share
 
+import android.content.ClipData
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -10,7 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,11 +50,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -85,7 +86,7 @@ fun ShareScreen(
   modifier: Modifier = Modifier,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-  val clipboard = LocalClipboardManager.current
+  val clipboard = LocalClipboard.current
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val semantic = LocalSemanticColors.current
@@ -97,7 +98,7 @@ fun ShareScreen(
     viewModel.events.collect { event ->
       when (event) {
         is ShareEvent.CreatedAndCopied -> {
-          clipboard.setText(AnnotatedString(event.shortUrl))
+          clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", event.shortUrl)))
           snackbarHostState.showSnackbar("Copied ${event.shortUrl}")
         }
       }
@@ -182,12 +183,14 @@ fun ShareScreen(
           ) {
             Button(
               onClick = {
-                clipboard.setText(AnnotatedString(shortUrl))
-                scope.launch { snackbarHostState.showSnackbar("Copied $shortUrl") }
+                scope.launch {
+                  clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", shortUrl)))
+                  snackbarHostState.showSnackbar("Copied $shortUrl")
+                }
               },
               modifier = Modifier
                 .weight(1f)
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .testTag("share_copy_ready_button"),
             ) {
               Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -204,7 +207,7 @@ fun ShareScreen(
               },
               modifier = Modifier
                 .weight(1f)
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .testTag("share_native_button"),
             ) {
               Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -315,8 +318,10 @@ fun ShareScreen(
               ) {
                 TextButton(
                   onClick = {
-                    clipboard.setText(AnnotatedString(existingShortUrl))
-                    scope.launch { snackbarHostState.showSnackbar("Copied $existingShortUrl") }
+                    scope.launch {
+                      clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", existingShortUrl)))
+                      snackbarHostState.showSnackbar("Copied $existingShortUrl")
+                    }
                   },
                   modifier = Modifier.testTag("share_existing_copy_button"),
                 ) {
@@ -388,7 +393,7 @@ fun ShareScreen(
             enabled = !uiState.isSubmitting && uiState.url.isNotBlank(),
             modifier = Modifier
               .fillMaxWidth()
-              .height(48.dp)
+              .heightIn(min = 48.dp)
               .testTag("share_submit_button"),
           ) {
             if (uiState.isSubmitting) {

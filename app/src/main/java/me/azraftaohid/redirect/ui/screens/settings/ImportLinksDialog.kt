@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
@@ -26,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -437,7 +438,7 @@ fun ImportLinksDialog(
                     onClick = launchPicker,
                     modifier = Modifier
                       .weight(1f)
-                      .height(48.dp),
+                      .heightIn(min = 48.dp),
                   ) {
                     Text("Import Another")
                   }
@@ -445,7 +446,7 @@ fun ImportLinksDialog(
                     onClick = onDismiss,
                     modifier = Modifier
                       .weight(1f)
-                      .height(48.dp),
+                      .heightIn(min = 48.dp),
                   ) {
                     Text("Done")
                   }
@@ -477,7 +478,7 @@ fun ImportLinksDialog(
                     onClick = onStartImport,
                     enabled = state.canStartImport,
                     modifier = Modifier
-                      .height(48.dp)
+                      .heightIn(min = 48.dp)
                       .testTag("import_start_button"),
                   ) {
                     Text(stringResource(R.string.import_start))
@@ -547,7 +548,7 @@ private fun SourceFileCard(state: ImportDialogState, onPickFile: () -> Unit, onT
         enabled = !state.isImporting && !state.isParsingFile,
         modifier = Modifier
           .fillMaxWidth()
-          .height(48.dp)
+          .heightIn(min = 48.dp)
           .testTag("import_pick_file_button"),
       ) {
         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -727,9 +728,12 @@ private fun FormatOptionsCard(
           horizontalArrangement = Arrangement.SpaceBetween,
           modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = !state.isImporting) {
-              onCsvOptionsChange(state.csvDelimiterOption, !state.csvHasHeader)
-            }
+            .toggleable(
+              value = state.csvHasHeader,
+              enabled = !state.isImporting,
+              role = Role.Switch,
+              onValueChange = { checked -> onCsvOptionsChange(state.csvDelimiterOption, checked) },
+            )
             .padding(vertical = 4.dp)
             .testTag("import_csv_has_header_row"),
         ) {
@@ -749,11 +753,8 @@ private fun FormatOptionsCard(
           }
           Switch(
             checked = state.csvHasHeader,
-            onCheckedChange = { checked ->
-              if (!state.isImporting) {
-                onCsvOptionsChange(state.csvDelimiterOption, checked)
-              }
-            },
+            onCheckedChange = null,
+            enabled = !state.isImporting,
             modifier = Modifier.testTag("import_csv_has_header_checkbox"),
           )
         }

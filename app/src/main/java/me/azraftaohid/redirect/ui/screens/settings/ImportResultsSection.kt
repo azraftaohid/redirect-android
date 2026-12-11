@@ -1,5 +1,6 @@
 package me.azraftaohid.redirect.ui.screens.settings
 
+import android.content.ClipData
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -7,7 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,16 +27,18 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.model.ImportLinksResponse
 import me.azraftaohid.redirect.domain.model.ImportRowResult
@@ -52,7 +55,8 @@ fun ImportResultsSection(
   onRetryFailedRows: (() -> Unit)? = null,
 ) {
   val context = LocalContext.current
-  val clipboard = LocalClipboardManager.current
+  val clipboard = LocalClipboard.current
+  val scope = rememberCoroutineScope()
   val semantic = LocalSemanticColors.current
 
   Column(
@@ -97,7 +101,7 @@ fun ImportResultsSection(
             onClick = onRetryFailedRows,
             modifier = Modifier
               .fillMaxWidth()
-              .height(48.dp)
+              .heightIn(min = 48.dp)
               .testTag("import_retry_failed_button"),
           ) {
             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -211,7 +215,9 @@ fun ImportResultsSection(
           val allSkipped = (existingSlugs + dupBatchSlugs + fallbackSkipped).distinct()
           OutlinedButton(
             onClick = {
-              clipboard.setText(AnnotatedString(allSkipped.joinToString(", ")))
+              scope.launch {
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Skipped slugs", allSkipped.joinToString(", "))))
+              }
               Toast.makeText(context, "Skipped slugs copied", Toast.LENGTH_SHORT).show()
             },
             modifier = Modifier.testTag("import_copy_skipped_slugs"),

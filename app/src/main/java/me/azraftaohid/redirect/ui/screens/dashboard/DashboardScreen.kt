@@ -1,5 +1,6 @@
 package me.azraftaohid.redirect.ui.screens.dashboard
 
+import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,7 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,12 +20,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,10 +57,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -85,7 +86,7 @@ fun DashboardScreen(
   modifier: Modifier = Modifier,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-  val clipboard = LocalClipboardManager.current
+  val clipboard = LocalClipboard.current
   val scope = rememberCoroutineScope()
   val semantic = LocalSemanticColors.current
 
@@ -100,7 +101,7 @@ fun DashboardScreen(
     viewModel.events.collect { event ->
       when (event) {
         is DashboardEvent.LinkShortenedAndCopied -> {
-          clipboard.setText(AnnotatedString(event.shortUrl))
+          clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", event.shortUrl)))
           val res = snackbarHostState.showSnackbar(
             message = "Copied ${event.shortUrl}",
             actionLabel = "QR",
@@ -171,7 +172,7 @@ fun DashboardScreen(
                 enabled = !uiState.isQuickShortening && uiState.quickUrl.isNotBlank(),
                 modifier = Modifier
                   .weight(1f)
-                  .height(48.dp)
+                  .heightIn(min = 48.dp)
                   .testTag("quick_shorten_button"),
               ) {
                 if (uiState.isQuickShortening) {
@@ -194,7 +195,7 @@ fun DashboardScreen(
               OutlinedButton(
                 onClick = { viewModel.openCreateForm() },
                 modifier = Modifier
-                  .height(48.dp)
+                  .heightIn(min = 48.dp)
                   .testTag("advanced_create_button"),
               ) {
                 Icon(
@@ -300,7 +301,7 @@ fun DashboardScreen(
                 onClick = { sortMenuExpanded = true },
                 leadingIcon = {
                   Icon(
-                    imageVector = Icons.Filled.Sort,
+                    imageVector = Icons.AutoMirrored.Filled.Sort,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                   )
@@ -468,8 +469,10 @@ fun DashboardScreen(
             isToggling = link.id in uiState.togglingIds,
             onCopyShortUrl = {
               val shortUrl = ValidationUtils.buildShortUrl(serverBaseUrl, link.slug)
-              clipboard.setText(AnnotatedString(shortUrl))
-              scope.launch { snackbarHostState.showSnackbar("Copied $shortUrl") }
+              scope.launch {
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", shortUrl)))
+                snackbarHostState.showSnackbar("Copied $shortUrl")
+              }
             },
             onToggleActive = { next -> viewModel.toggleLinkActive(link, next) },
             onTagClick = { tag -> viewModel.onTagFilterSelected(tag) },

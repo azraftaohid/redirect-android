@@ -44,6 +44,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -119,9 +122,14 @@ fun ImportFieldMappingCard(
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = !isImporting && isCoreAutoMappedCleanly) {
+            .clickable(
+              enabled = !isImporting && isCoreAutoMappedCleanly,
+              role = Role.Button,
+              onClickLabel = if (isCoreExpanded) "Collapse" else "Expand",
+            ) {
               isCoreExpanded = !isCoreExpanded
             }
+            .semantics { stateDescription = if (isCoreExpanded) "Expanded" else "Collapsed" }
             .testTag("mapping_core_toggle"),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
@@ -275,7 +283,11 @@ fun ImportFieldMappingCard(
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .clickable { showOptionalFields = !showOptionalFields }
+            .clickable(
+              role = Role.Button,
+              onClickLabel = if (showOptionalFields) "Collapse" else "Expand",
+            ) { showOptionalFields = !showOptionalFields }
+            .semantics { stateDescription = if (showOptionalFields) "Expanded" else "Collapsed" }
             .padding(vertical = 4.dp)
             .testTag("mapping_optional_toggle"),
           horizontalArrangement = Arrangement.SpaceBetween,

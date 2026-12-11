@@ -30,10 +30,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import me.azraftaohid.redirect.domain.model.DailyClickPoint
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 @Composable
@@ -103,13 +106,11 @@ fun DailyChart(points: List<DailyClickPoint>, modifier: Modifier = Modifier) {
         .fillMaxWidth()
         .height(176.dp)
         .testTag("daily_clicks_chart")
+        .semantics { contentDescription = dailyChartDescription(points) }
         .pointerInput(points) {
           detectTapGestures { offset ->
-            if (size.width > 0 && points.isNotEmpty()) {
-              val idx = ((offset.x / size.width) * (points.size - 1))
-                .roundToInt()
-                .coerceIn(0, points.lastIndex)
-              selectedIndex = idx
+            if (size.width > 0) {
+              selectedIndex = chartIndexAt(offset.x, size.width.toFloat(), points.size, isBarMode)
             }
           }
         }
@@ -117,11 +118,8 @@ fun DailyChart(points: List<DailyClickPoint>, modifier: Modifier = Modifier) {
           detectHorizontalDragGestures(
             onDragEnd = {},
             onHorizontalDrag = { change, _ ->
-              if (size.width > 0 && points.isNotEmpty()) {
-                val idx = ((change.position.x / size.width) * (points.size - 1))
-                  .roundToInt()
-                  .coerceIn(0, points.lastIndex)
-                selectedIndex = idx
+              if (size.width > 0) {
+                selectedIndex = chartIndexAt(change.position.x, size.width.toFloat(), points.size, isBarMode)
               }
             },
           )
@@ -273,4 +271,25 @@ fun DailyChart(points: List<DailyClickPoint>, modifier: Modifier = Modifier) {
       }
     }
   }
+}
+
+/**
+ * The point under [x] on a chart [width] wide. Bar mode maps each of the [count] equal slots to its bar, so a touch
+ * anywhere in a slot selects that bar. Line mode snaps to the nearest of the evenly spaced points.
+ */
+internal fun chartIndexAt(x: Float, width: Float, count: Int, isBarMode: Boolean): Int {
+  val lastIndex = count - 1
+  val index = if (isBarMode) {
+    floor(x / (width / count)).toInt()
+  } else {
+    ((x / width) * lastIndex).roundToInt()
+  }
+  return index.coerceIn(0, lastIndex)
+}
+
+/** Screen-reader summary of the canvas (§5.7 A3); the per-day values are only reachable by touch. */
+internal fun dailyChartDescription(points: List<DailyClickPoint>): String {
+  val peak = points.maxBy { it.clicks }
+  return "Daily clicks ${points.first().day}–${points.last().day}: " +
+    "total ${points.sumOf { it.clicks }}, peak ${peak.clicks} on ${peak.day}"
 }

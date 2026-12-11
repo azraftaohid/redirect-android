@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.ContentCopy
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -153,7 +155,7 @@ fun LinkRowCard(
               border = BorderStroke(1.dp, semantic.neutralBorder),
               shape = MaterialTheme.shapes.extraSmall,
               modifier = Modifier
-                .clickable { onTagClick(tag) }
+                .clickable(role = Role.Button, onClickLabel = "Filter by tag") { onTagClick(tag) }
                 .testTag("tag_chip_${link.slug}_$tag"),
             ) {
               Text(
@@ -195,22 +197,35 @@ fun LinkRowCard(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Switch(
-          checked = link.isActive,
-          onCheckedChange = onToggleActive,
-          enabled = !isExpired && !isToggling,
-          modifier = Modifier.testTag("link_toggle_${link.slug}"),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-          text = when {
-            isExpired -> "Expired"
-            link.isActive -> "Active"
-            else -> "Paused"
-          },
-          style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        // A1: the switch and its status text are one control; the stats and menu buttons stay separate.
+        val toggleEnabled = !isExpired && !isToggling
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier
+            .toggleable(
+              value = link.isActive,
+              enabled = toggleEnabled,
+              role = Role.Switch,
+              onValueChange = onToggleActive,
+            )
+            .testTag("link_toggle_${link.slug}"),
+        ) {
+          Switch(
+            checked = link.isActive,
+            onCheckedChange = null,
+            enabled = toggleEnabled,
+          )
+          Spacer(Modifier.width(8.dp))
+          Text(
+            text = when {
+              isExpired -> "Expired"
+              link.isActive -> "Active"
+              else -> "Paused"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
         Spacer(Modifier.weight(1f))
         TextButton(
           onClick = onViewStats,

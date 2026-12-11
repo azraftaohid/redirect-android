@@ -1,5 +1,6 @@
 package me.azraftaohid.redirect.ui.screens.stats
 
+import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -45,10 +46,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,7 +79,7 @@ fun LinkStatsScreen(
   modifier: Modifier = Modifier,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-  val clipboard = LocalClipboardManager.current
+  val clipboard = LocalClipboard.current
   val scope = rememberCoroutineScope()
   val semantic = LocalSemanticColors.current
 
@@ -230,8 +231,10 @@ fun LinkStatsScreen(
               IconButton(
                 onClick = {
                   val shortUrl = ValidationUtils.buildShortUrl(serverBaseUrl, link.slug)
-                  clipboard.setText(AnnotatedString(shortUrl))
-                  scope.launch { snackbarHostState.showSnackbar("Copied $shortUrl") }
+                  scope.launch {
+                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", shortUrl)))
+                    snackbarHostState.showSnackbar("Copied $shortUrl")
+                  }
                 },
                 modifier = Modifier
                   .size(48.dp)

@@ -12,15 +12,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Close
@@ -29,7 +31,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
@@ -47,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -57,23 +59,25 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.util.DateUtils
 import me.azraftaohid.redirect.domain.util.ValidationUtils
+import me.azraftaohid.redirect.platform.sensitiveClipData
 import me.azraftaohid.redirect.ui.components.StatusPill
 import me.azraftaohid.redirect.ui.screens.auth.InsecureConnectionWarning
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
@@ -90,7 +94,8 @@ fun SettingsScreen(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val importState by importViewModel.uiState.collectAsStateWithLifecycle()
   val resumePrompt by importViewModel.resumePrompt.collectAsStateWithLifecycle()
-  val clipboard = LocalClipboardManager.current
+  val clipboard = LocalClipboard.current
+  val scope = rememberCoroutineScope()
   val context = LocalContext.current
   val semantic = LocalSemanticColors.current
 
@@ -235,13 +240,13 @@ fun SettingsScreen(
                 ) {
                   Icon(
                     imageVector = if (revealStoredToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                    contentDescription = "Toggle token visibility",
+                    contentDescription = if (revealStoredToken) "Hide token" else "Show token",
                     modifier = Modifier.size(18.dp),
                   )
                 }
                 IconButton(
                   onClick = {
-                    clipboard.setText(AnnotatedString(rawTok))
+                    scope.launch { clipboard.setClipEntry(ClipEntry(sensitiveClipData("API token", rawTok))) }
                     Toast.makeText(context, "Token copied", Toast.LENGTH_SHORT).show()
                   },
                   modifier = Modifier.testTag("settings_copy_stored_token"),
@@ -262,10 +267,10 @@ fun SettingsScreen(
             border = BorderStroke(1.dp, semantic.dangerBorder),
             modifier = Modifier
               .fillMaxWidth()
-              .height(48.dp)
+              .heightIn(min = 48.dp)
               .testTag("settings_sign_out_button"),
           ) {
-            Icon(Icons.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(stringResource(R.string.settings_sign_out))
           }
@@ -378,7 +383,7 @@ fun SettingsScreen(
                   onClick = { viewModel.openCreateToken() },
                   modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("settings_create_token_button"),
                 ) {
                   Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -389,7 +394,7 @@ fun SettingsScreen(
                   onClick = { viewModel.requestRotateInitial() },
                   modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("settings_rotate_initial_button"),
                 ) {
                   Icon(Icons.Filled.Autorenew, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -407,7 +412,7 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, semantic.dangerBorder),
                 modifier = Modifier
                   .fillMaxWidth()
-                  .height(48.dp)
+                  .heightIn(min = 48.dp)
                   .testTag("settings_revoke_all_custom_button"),
               ) {
                 Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -579,7 +584,7 @@ fun SettingsScreen(
             enabled = !uiState.isExporting,
             modifier = Modifier
               .fillMaxWidth()
-              .height(48.dp)
+              .heightIn(min = 48.dp)
               .testTag("settings_export_button"),
           ) {
             if (uiState.isExporting) {
@@ -604,7 +609,7 @@ fun SettingsScreen(
             enabled = !importState.isImporting,
             modifier = Modifier
               .fillMaxWidth()
-              .height(48.dp)
+              .heightIn(min = 48.dp)
               .testTag("settings_import_button"),
           ) {
             Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -654,7 +659,7 @@ fun SettingsScreen(
       confirmButton = {
         Button(
           onClick = {
-            clipboard.setText(AnnotatedString(revealed.token))
+            scope.launch { clipboard.setClipEntry(ClipEntry(sensitiveClipData("API token", revealed.token))) }
             Toast.makeText(context, "Token copied", Toast.LENGTH_SHORT).show()
           },
           modifier = Modifier.testTag("copy_revealed_token_button"),
@@ -794,7 +799,7 @@ fun SettingsScreen(
   if (showZeroTrustEditDialog) {
     // Drafts survive rotation (§5.3). The secret stays in the composable and reaches the ViewModel on save.
     var cfId by rememberSaveable { mutableStateOf(session.config.cfAccessClientId) }
-    var cfSecret by rememberSaveable { mutableStateOf(session.config.cfAccessClientSecret) }
+    val cfSecret = rememberTextFieldState(session.config.cfAccessClientSecret)
     AlertDialog(
       onDismissRequest = { showZeroTrustEditDialog = false },
       title = { Text(stringResource(R.string.auth_zero_trust_title)) },
@@ -811,12 +816,9 @@ fun SettingsScreen(
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
             modifier = Modifier.fillMaxWidth(),
           )
-          OutlinedTextField(
-            value = cfSecret,
-            onValueChange = { cfSecret = it },
+          OutlinedSecureTextField(
+            state = cfSecret,
             label = { Text(stringResource(R.string.auth_cf_client_secret)) },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
             modifier = Modifier.fillMaxWidth(),
           )
@@ -825,7 +827,7 @@ fun SettingsScreen(
       confirmButton = {
         Button(
           onClick = {
-            viewModel.saveZeroTrustHeaders(cfId, cfSecret)
+            viewModel.saveZeroTrustHeaders(cfId, cfSecret.text.toString())
             showZeroTrustEditDialog = false
           },
         ) {

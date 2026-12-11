@@ -1,0 +1,138 @@
+package me.azraftaohid.redirect.ui.screens.auth
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
+import me.azraftaohid.redirect.data.network.RedirectApiClient
+import me.azraftaohid.redirect.data.repository.RedirectRepository
+import me.azraftaohid.redirect.data.storage.FakeCredentialStore
+import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
+import me.azraftaohid.redirect.ui.theme.RedirectTheme
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class AuthScreenUiTest {
+  @get:Rule
+  val composeRule = createComposeRule()
+
+  private fun setAuthScreen(): AuthViewModel {
+    val vm = AuthViewModel(RedirectRepository(FakeCredentialStore(), RedirectApiClient()))
+    composeRule.setContent {
+      RedirectTheme {
+        AuthScreen(viewModel = vm)
+      }
+    }
+    composeRule.waitForIdle()
+    return vm
+  }
+
+  private fun stateIs(value: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, value)
+
+  @Test
+  fun everyActionableNodeIsLabeled_collapsedAndExpanded() {
+    setAuthScreen()
+    composeRule.assertActionableNodesLabeled()
+
+    composeRule.onNodeWithTag("auth_zero_trust_toggle").performScrollTo().performClick()
+    composeRule.onNodeWithTag("auth_kv_help_toggle").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.assertActionableNodesLabeled()
+  }
+
+  @Test
+  fun expandableSections_exposeTheirState() {
+    setAuthScreen()
+    composeRule.onNodeWithTag("auth_zero_trust_toggle").assert(stateIs("Collapsed")).performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_zero_trust_toggle").assert(stateIs("Expanded"))
+
+    composeRule.onNodeWithTag("auth_kv_help_toggle").performScrollTo().assert(stateIs("Collapsed")).performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_kv_help_toggle").assert(stateIs("Expanded"))
+  }
+
+  @Test
+  fun tokenVisibilityToggle_namesTheAction() {
+    setAuthScreen()
+    composeRule.onNodeWithContentDescription("Show token").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithContentDescription("Hide token").assertIsDisplayed()
+  }
+
+  @Test
+  fun rendersAndExpandsZeroTrustAndKvHelp() {
+    setAuthScreen()
+    composeRule.onNodeWithTag("auth_server_url_input").assertIsDisplayed()
+    composeRule.onNodeWithTag("auth_token_input").assertIsDisplayed()
+    composeRule.onNodeWithTag("auth_connect_button").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("auth_zero_trust_toggle").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_cf_client_id_input").performScrollTo().assertIsDisplayed()
+
+    composeRule.onNodeWithTag("auth_kv_help_toggle").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_copy_wrangler_button").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("auth_kv_help_dashboard_path").performScrollTo().assertIsDisplayed()
+  }
+
+  @Test
+  fun httpServerUrl_showsPersistentInsecureWarning() {
+    val vm = setAuthScreen()
+    composeRule.onNodeWithTag("insecure_connection_warning").assertDoesNotExist()
+    vm.onBaseUrlChange("http://192.168.1.10:8787")
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("insecure_connection_warning").assertIsDisplayed()
+    vm.onBaseUrlChange("go.example.com")
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("insecure_connection_warning").assertDoesNotExist()
+  }
+
+  @Test
+  @Config(qualifiers = "w411dp-h891dp")
+  fun focusingCfClientIdInCompactViewport_keepsFieldAndConnectButtonVisible() {
+    val vm = AuthViewModel(RedirectRepository(FakeCredentialStore(), RedirectApiClient()))
+    var viewportHeight by mutableStateOf(800.dp)
+
+    composeRule.setContent {
+      RedirectTheme {
+        Box(modifier = Modifier.fillMaxWidth().height(viewportHeight)) {
+          AuthScreen(viewModel = vm)
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_zero_trust_toggle").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_cf_client_id_input").performClick()
+    composeRule.waitForIdle()
+
+    // Simulate the on-screen keyboard opening and shrinking the available viewport.
+    viewportHeight = 420.dp
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithTag("auth_cf_client_id_input").assertIsDisplayed()
+    composeRule.onNodeWithTag("auth_connect_button").assertIsDisplayed()
+  }
+}
