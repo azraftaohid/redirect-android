@@ -231,6 +231,39 @@ class ImportViewModelTest {
   }
 
   @Test
+  fun retryAfterInterruption_keepsADuplicateInBatchReason() {
+    val repo = signedInRepository()
+    var importCalls = 0
+    http.handler = { rec ->
+      when (rec.path) {
+        FakeHttp.IMPORT -> if (++importCalls == 1) {
+          throw IOException("connection reset")
+        } else {
+          val slugs = sentSlugs(rec)
+          Reply(
+            200,
+            """{"version":1,"onConflict":"skip","summary":{"total":2,"created":0,"updated":0,"skipped":2,""" +
+              """"failed":0},"results":[{"index":0,"slug":"${slugs[0]}","status":"skipped","reason":"slug_exists"},""" +
+              """{"index":1,"slug":"${slugs[1]}","status":"skipped","reason":"duplicate_in_batch"}]}""",
+          )
+        }
+
+        else -> FakeHttp.principal()
+      }
+    }
+    val vm = importViewModel(repo)
+    vm.load("url\nhttps://example.com/a\nhttps://example.com/b")
+
+    vm.startImport()
+    vm.settle()
+    vm.retryFailedImport()
+    vm.settle()
+
+    val reasons = vm.uiState.value.result!!.results.map { it.reason }
+    assertEquals(listOf(ImportViewModel.INTERRUPTED_ATTEMPT_REASON, "duplicate_in_batch"), reasons)
+  }
+
+  @Test
   fun cancelThenRetry_keepsTheSlugs() {
     val repo = signedInRepository()
     val entered = CountDownLatch(1)

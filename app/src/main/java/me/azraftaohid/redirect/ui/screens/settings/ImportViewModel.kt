@@ -581,7 +581,12 @@ class ImportViewModel(
       if (rows.isEmpty()) return this
       return copy(
         results = results.map {
-          if (it.index in rows && it.status == "skipped") it.copy(reason = INTERRUPTED_ATTEMPT_REASON) else it
+          val wasExistingSlug = it.reason == "slug_exists" || it.reason == null
+          if (it.index in rows && it.status == "skipped" && wasExistingSlug) {
+            it.copy(reason = INTERRUPTED_ATTEMPT_REASON)
+          } else {
+            it
+          }
         },
       )
     }
