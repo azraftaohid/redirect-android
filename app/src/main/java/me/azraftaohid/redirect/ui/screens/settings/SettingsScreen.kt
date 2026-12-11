@@ -79,6 +79,7 @@ import me.azraftaohid.redirect.domain.util.DateUtils
 import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.platform.sensitiveClipData
 import me.azraftaohid.redirect.ui.components.StatusPill
+import me.azraftaohid.redirect.ui.components.maskSecretSemantics
 import me.azraftaohid.redirect.ui.screens.auth.InsecureConnectionWarning
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
@@ -820,7 +821,10 @@ fun SettingsScreen(
             state = cfSecret,
             label = { Text(stringResource(R.string.auth_cf_client_secret)) },
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .maskSecretSemantics(cfSecret)
+              .testTag("settings_cf_client_secret_input"),
           )
         }
       },

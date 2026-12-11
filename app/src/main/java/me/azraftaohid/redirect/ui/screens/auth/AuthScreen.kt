@@ -75,6 +75,7 @@ import me.azraftaohid.redirect.ui.components.AppLogoMark
 import me.azraftaohid.redirect.ui.components.bringIntoViewOnFocus
 import me.azraftaohid.redirect.ui.components.focusBringIntoViewAnchor
 import me.azraftaohid.redirect.ui.components.focusBringIntoViewport
+import me.azraftaohid.redirect.ui.components.maskSecretSemantics
 import me.azraftaohid.redirect.ui.components.rememberFocusBringIntoViewState
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
@@ -230,6 +231,7 @@ fun AuthScreen(viewModel: AuthViewModel, modifier: Modifier = Modifier) {
             modifier = Modifier
               .fillMaxWidth()
               .bringIntoViewOnFocus(focusState, AuthFocusField.API_TOKEN)
+              .maskSecretSemantics(apiToken, masked = !showToken)
               .testTag("auth_token_input"),
           )
 
@@ -295,6 +297,7 @@ fun AuthScreen(viewModel: AuthViewModel, modifier: Modifier = Modifier) {
                     modifier = Modifier
                       .fillMaxWidth()
                       .bringIntoViewOnFocus(focusState, AuthFocusField.CF_CLIENT_SECRET)
+                      .maskSecretSemantics(cfClientSecret)
                       .testTag("auth_cf_client_secret_input"),
                   )
                 }

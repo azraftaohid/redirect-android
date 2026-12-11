@@ -16,12 +16,15 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
+import me.azraftaohid.redirect.testing.assertSecretMasked
 import me.azraftaohid.redirect.ui.theme.RedirectTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -76,6 +79,36 @@ class AuthScreenUiTest {
     composeRule.onNodeWithContentDescription("Show token").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithContentDescription("Hide token").assertIsDisplayed()
+  }
+
+  @Test
+  fun apiToken_isMaskedForAccessibility_untilShown() {
+    setAuthScreen()
+    val secret = "probe-secret-123"
+    composeRule.onNodeWithTag("auth_token_input").performTextInput(secret)
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_token_input").assertSecretMasked(secret)
+
+    composeRule.onNodeWithContentDescription("Show token").performClick()
+    composeRule.waitForIdle()
+    val shown = composeRule.onNodeWithTag("auth_token_input").fetchSemanticsNode()
+      .config[SemanticsProperties.EditableText].text
+    assertEquals(secret, shown)
+
+    composeRule.onNodeWithContentDescription("Hide token").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_token_input").assertSecretMasked(secret)
+  }
+
+  @Test
+  fun cfClientSecret_isMaskedForAccessibility() {
+    setAuthScreen()
+    composeRule.onNodeWithTag("auth_zero_trust_toggle").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    val secret = "probe-secret-123"
+    composeRule.onNodeWithTag("auth_cf_client_secret_input").performScrollTo().performTextInput(secret)
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_cf_client_secret_input").assertSecretMasked(secret)
   }
 
   @Test

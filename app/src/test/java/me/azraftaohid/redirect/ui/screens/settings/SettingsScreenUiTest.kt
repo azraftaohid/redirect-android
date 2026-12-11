@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import me.azraftaohid.redirect.data.network.RedirectApiClient
@@ -29,6 +30,7 @@ import me.azraftaohid.redirect.testing.FakeDocumentStore
 import me.azraftaohid.redirect.testing.FakeHttp
 import me.azraftaohid.redirect.testing.Reply
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
+import me.azraftaohid.redirect.testing.assertSecretMasked
 import me.azraftaohid.redirect.ui.theme.RedirectTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -116,6 +118,18 @@ class SettingsScreenUiTest {
       composeRule.waitForIdle()
       composeRule.assertActionableNodesLabeled()
     }
+  }
+
+  @Test
+  fun zeroTrustDialogClientSecret_isMaskedForAccessibility() {
+    setSettings(signedInRepository())
+    composeRule.onNodeWithTag("settings_edit_zero_trust_button").performClick()
+    composeRule.waitForIdle()
+    val secret = "probe-secret-123"
+    composeRule.onNodeWithTag("settings_cf_client_secret_input").performTextInput(secret)
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("settings_cf_client_secret_input").assertSecretMasked(secret)
+    composeRule.assertActionableNodesLabeled()
   }
 
   @Test
