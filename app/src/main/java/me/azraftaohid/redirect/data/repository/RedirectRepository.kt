@@ -1,11 +1,17 @@
 package me.azraftaohid.redirect.data.repository
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import me.azraftaohid.redirect.data.network.RedirectApiClient
-import me.azraftaohid.redirect.data.storage.SecurePreferences
+import me.azraftaohid.redirect.data.storage.CredentialSaveException
+import me.azraftaohid.redirect.data.storage.CredentialStore
 import me.azraftaohid.redirect.domain.model.AccessSessionExpiredException
 import me.azraftaohid.redirect.domain.model.CreateLinkRequest
 import me.azraftaohid.redirect.domain.model.CreateTokenRequest
@@ -20,6 +26,7 @@ import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.model.LinkSortOption
 import me.azraftaohid.redirect.domain.model.LinkStatsResponse
 import me.azraftaohid.redirect.domain.model.PaginatedLinks
+import me.azraftaohid.redirect.domain.model.PendingImport
 import me.azraftaohid.redirect.domain.model.Principal
 import me.azraftaohid.redirect.domain.model.RedirectApiException
 import me.azraftaohid.redirect.domain.model.RevokeAllTokensResponse
@@ -29,20 +36,52 @@ import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.model.StatusFilter
 import me.azraftaohid.redirect.domain.model.TokenInfo
 import me.azraftaohid.redirect.domain.util.ValidationUtils
+import me.azraftaohid.redirect.domain.util.runSuspendCatching
 
-class RedirectRepository(private val prefs: SecurePreferences, private val api: RedirectApiClient) {
-  private val _session = MutableStateFlow(SessionState(config = prefs.loadConfig()))
+/**
+ * Owns the session and every rule about it (R12). Credentials are read and written only here, on [Dispatchers.IO].
+ */
+class RedirectRepository(private val credentials: CredentialStore, private val api: RedirectApiClient) {
+  private val _session = MutableStateFlow(SessionState())
   val session: StateFlow<SessionState> = _session.asStateFlow()
 
-  suspend fun bootstrapVerify() {
-    val saved = prefs.loadConfig()
+  /** Serializes session transitions, so concurrent 401s end a session once. */
+  private val sessionMutex = Mutex()
+  private val bootstrapMutex = Mutex()
+  private var bootstrapped = false
+
+  private val _pendingImport = MutableStateFlow<PendingImport?>(null)
+
+  /** The import interrupted by the last automatic session end, if any (D23). Memory only. */
+  val pendingImport: StateFlow<PendingImport?> = _pendingImport.asStateFlow()
+
+  /** Drops the [pendingImport] record without resuming it. */
+  fun discardPendingImport() {
+    _pendingImport.value = null
+  }
+
+  /**
+   * Loads the stored credentials and verifies them, once per process. The flag is set only after verification
+   * completes, so a cancelled run starts over on the next call.
+   */
+  suspend fun ensureBootstrapped() {
+    bootstrapMutex.withLock {
+      if (bootstrapped) return
+      bootstrap()
+      bootstrapped = true
+    }
+  }
+
+  private suspend fun bootstrap() {
+    val stored = withContext(Dispatchers.IO) { credentials.load() }
+    val saved = stored.config
     if (saved.baseUrl.isBlank() || saved.apiToken.isBlank()) {
       _session.update {
-        it.copy(
+        SessionState(
           isBootstrapping = false,
           isAuthenticated = false,
           config = saved,
-          principal = null,
+          authError = if (stored.wasReset) CREDENTIALS_RESET_MESSAGE else null,
           epoch = it.epochFor(authenticated = false),
         )
       }
@@ -50,62 +89,63 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
     }
 
     _session.update { it.copy(isBootstrapping = true, config = saved, authError = null) }
-    try {
-      val principal = api.verifyAuth(saved)
-      _session.update {
+    val startEpoch = _session.value.epoch
+    runSuspendCatching { api.verifyAuth(saved) }
+      .onSuccess { principal ->
+        markAuthenticated { it.copy(principal = principal) }
+      }
+      .onFailure { e ->
+        when {
+          // Keep the user inside, so the banner guides fixing Zero Trust.
+          e is AccessSessionExpiredException -> markAuthenticated { it.copy(accessExpired = true) }
+
+          e is RedirectApiException && e.status == 401 && isWithinKvGraceWindow(saved.tokenSetAtMillis) ->
+            markAuthenticated { it.copy(kvPropagationWarning = KV_PROPAGATION_WARNING) }
+
+          e is RedirectApiException && e.status == 401 -> endSession(SESSION_EXPIRED_MESSAGE, startEpoch)
+
+          // 429, 5xx, https_redirect, IOException, …: the credentials may be fine. Never clear them here.
+          else -> markAuthenticated { it.copy(connectivityError = e.message ?: CONNECTIVITY_FALLBACK_MESSAGE) }
+        }
+      }
+  }
+
+  private fun markAuthenticated(extra: (SessionState) -> SessionState) {
+    _session.update {
+      extra(
         it.copy(
           isBootstrapping = false,
           isAuthenticated = true,
-          principal = principal,
-          epoch = it.epochFor(authenticated = true),
+          principal = null,
           accessExpired = false,
           kvPropagationWarning = null,
           authError = null,
-        )
-      }
-    } catch (e: AccessSessionExpiredException) {
-      _session.update {
-        it.copy(
-          isBootstrapping = false,
-          isAuthenticated = true, // Keep user inside so banner guides fixing Zero Trust
-          accessExpired = true,
+          connectivityError = null,
           epoch = it.epochFor(authenticated = true),
-        )
-      }
-    } catch (e: RedirectApiException) {
-      if (e.status == 401 && isWithinKvGraceWindow(saved.tokenSetAtMillis)) {
-        _session.update {
-          it.copy(
-            isBootstrapping = false,
-            isAuthenticated = true,
-            kvPropagationWarning =
-            "Token was saved recently and may still be propagating across Cloudflare KV edge nodes (up to 60s).",
-            epoch = it.epochFor(authenticated = true),
-          )
-        }
-      } else {
-        prefs.clearTokenKeepUrl()
-        _session.update {
-          it.copy(
-            isBootstrapping = false,
-            isAuthenticated = false,
-            config = prefs.loadConfig(),
-            principal = null,
-            authError = e.message,
-            epoch = it.epochFor(authenticated = false),
-          )
-        }
-      }
-    } catch (e: Exception) {
-      // Network offline or DNS issue at launch — keep config and let user retry
-      _session.update {
-        it.copy(
-          isBootstrapping = false,
-          isAuthenticated = true,
-          authError = null,
-          epoch = it.epochFor(authenticated = true),
-        )
-      }
+        ),
+      )
+    }
+  }
+
+  /**
+   * Re-runs `verifyAuth` for a session whose [SessionState.principal] is unknown (for example after an offline
+   * launch). Failures follow [runAuthenticated]; anything else is reported as [SessionState.connectivityError].
+   */
+  suspend fun refreshPrincipal() {
+    val epoch = _session.value.epoch
+    val result = runSuspendCatching { runAuthenticated { cfg -> api.verifyAuth(cfg) } }
+    _session.update { state ->
+      if (state.epoch != epoch) return@update state
+      result.fold(
+        onSuccess = { state.copy(principal = it, connectivityError = null) },
+        onFailure = { e ->
+          if (e is AccessSessionExpiredException || (e is RedirectApiException && e.status == 401)) {
+            state
+          } else {
+            state.copy(connectivityError = e.message ?: CONNECTIVITY_FALLBACK_MESSAGE)
+          }
+        },
+      )
     }
   }
 
@@ -137,40 +177,37 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
     )
 
     _session.update { it.copy(isConnecting = true, authError = null) }
-    return try {
-      val principal = api.verifyAuth(candidate)
-      prefs.saveConfig(candidate)
+    val verified = runSuspendCatching { api.verifyAuth(candidate) }
+    val principal = verified.getOrElse { e ->
       _session.update {
         it.copy(
           isConnecting = false,
-          isAuthenticated = true,
-          config = candidate,
-          epoch = it.epochFor(authenticated = true),
-          principal = principal,
-          accessExpired = false,
-          kvPropagationWarning = null,
-          authError = null,
-        )
-      }
-      Result.success(principal)
-    } catch (e: AccessSessionExpiredException) {
-      _session.update {
-        it.copy(
-          isConnecting = false,
-          accessExpired = true,
-          authError = e.message,
-        )
-      }
-      Result.failure(e)
-    } catch (e: Exception) {
-      _session.update {
-        it.copy(
-          isConnecting = false,
+          accessExpired = e is AccessSessionExpiredException,
           authError = e.message ?: "Failed to connect to server.",
         )
       }
-      Result.failure(e)
+      return Result.failure(e)
     }
+
+    try {
+      withContext(Dispatchers.IO) { credentials.save(candidate) }
+    } catch (e: CredentialSaveException) {
+      _session.update { it.copy(isConnecting = false, authError = e.message) }
+      return Result.failure(e)
+    }
+    sessionMutex.withLock {
+      if (_pendingImport.value?.baseUrl != candidate.baseUrl) _pendingImport.value = null
+      _session.update {
+        SessionState(
+          isBootstrapping = false,
+          isAuthenticated = true,
+          config = candidate,
+          principal = principal,
+          epoch = it.epochFor(authenticated = true),
+        )
+      }
+    }
+    return Result.success(principal)
   }
 
   suspend fun pingForInitialToken(rawBaseUrl: String, cfClientId: String, cfClientSecret: String): Result<Unit> {
@@ -189,43 +226,87 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
     }
   }
 
-  suspend fun updateActiveToken(newToken: String) {
-    val now = System.currentTimeMillis()
-    prefs.updateToken(newToken.trim(), now)
-    val updated = prefs.loadConfig()
-    _session.update {
-      it.copy(
-        config = updated,
-        kvPropagationWarning = null,
-      )
+  /**
+   * Switches the session to a token the server just issued. The in-memory session switches first, because the
+   * server has already invalidated the old token. If the new token cannot be stored, the stored one is cleared
+   * rather than kept stale.
+   */
+  private suspend fun updateActiveToken(newToken: String) {
+    val updated = _session.value.config.copy(apiToken = newToken.trim(), tokenSetAtMillis = System.currentTimeMillis())
+    _session.update { it.copy(config = updated, kvPropagationWarning = null) }
+    withContext(NonCancellable + Dispatchers.IO) {
+      try {
+        credentials.save(updated)
+      } catch (_: CredentialSaveException) {
+        credentials.clear(keepBaseUrl = true)
+      }
     }
-    try {
-      val principal = api.verifyAuth(updated)
-      _session.update { it.copy(principal = principal, accessExpired = false) }
-    } catch (_: Exception) {
-      // Keep updated token even if edge KV is still propagating
-    }
+    // A failure keeps the new token: edge KV may still be propagating.
+    runSuspendCatching { api.verifyAuth(updated) }
+      .onSuccess { principal -> _session.update { it.copy(principal = principal, accessExpired = false) } }
   }
 
-  fun updateZeroTrustHeaders(clientId: String, clientSecret: String) {
-    val current = prefs.loadConfig()
-    val updated = current.copy(
+  /** Fails with [CredentialSaveException] if the headers cannot be stored; the session then keeps the old ones. */
+  suspend fun updateZeroTrustHeaders(clientId: String, clientSecret: String): Result<Unit> {
+    val updated = _session.value.config.copy(
       cfAccessClientId = clientId.trim(),
       cfAccessClientSecret = clientSecret.trim(),
     )
-    prefs.saveConfig(updated)
+    try {
+      withContext(Dispatchers.IO) { credentials.save(updated) }
+    } catch (e: CredentialSaveException) {
+      return Result.failure(e)
+    }
     _session.update { it.copy(config = updated, accessExpired = false) }
+    return Result.success(Unit)
   }
 
-  fun logout() {
-    prefs.clearTokenKeepUrl()
-    val updated = prefs.loadConfig()
+  /**
+   * Explicit sign-out (the Sign Out button, or revoking the token in use). Clears the token and the Zero Trust
+   * headers, keeps the base URL, and drops any [PendingImport] (D5, D23).
+   */
+  suspend fun signOut() {
+    withContext(NonCancellable + Dispatchers.IO) {
+      sessionMutex.withLock {
+        credentials.clear(keepBaseUrl = true)
+        replaceSession(authError = null)
+        _pendingImport.value = null
+      }
+    }
+  }
+
+  /**
+   * Automatic session end after a `401` outside the KV grace window. Clears only the token and keeps the Zero
+   * Trust headers (D11) and any [PendingImport] (D23). Does nothing if session [sessionEpoch] has already ended,
+   * so a late `401` from an old session never ends a newer one. [beforeSessionEnd] runs only if the session ends,
+   * before `epoch` changes.
+   */
+  private suspend fun endSession(reason: String, sessionEpoch: Int, beforeSessionEnd: () -> Unit = {}) {
+    withContext(NonCancellable + Dispatchers.IO) {
+      sessionMutex.withLock {
+        if (_session.value.epoch != sessionEpoch) return@withLock
+        beforeSessionEnd()
+        val stored = credentials.load().config
+        try {
+          credentials.save(stored.copy(apiToken = "", tokenSetAtMillis = 0L))
+        } catch (_: CredentialSaveException) {
+          credentials.clear(keepBaseUrl = true)
+        }
+        replaceSession(authError = reason)
+      }
+    }
+  }
+
+  /** Replaces the session with a fresh one built from the cleared stored config. Never a copy of the old state. */
+  private fun replaceSession(authError: String?) {
+    val cleared = credentials.load().config
     _session.update {
       SessionState(
         isBootstrapping = false,
         isAuthenticated = false,
-        config = updated,
-        epoch = it.epochFor(authenticated = false),
+        config = cleared,
+        authError = authError,
+        epoch = it.epoch + 1,
       )
     }
   }
@@ -238,37 +319,42 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
     _session.update { it.copy(kvPropagationWarning = null) }
   }
 
-  suspend fun <T> runAuthenticated(block: suspend (ServerConfig) -> T): T {
-    val config = _session.value.config
+  /**
+   * Runs [block] with the current config and applies the session rules to its outcome. A `401` outside the KV grace
+   * window ends the session; [beforeSessionEnd] then runs first, before `epoch` changes.
+   */
+  suspend fun <T> runAuthenticated(beforeSessionEnd: () -> Unit = {}, block: suspend (ServerConfig) -> T): T {
+    val start = _session.value
+    val config = start.config
     return try {
       val res = block(config)
-      if (_session.value.accessExpired || _session.value.kvPropagationWarning != null) {
-        _session.update { it.copy(accessExpired = false, kvPropagationWarning = null) }
+      _session.update {
+        if (it.epoch == start.epoch &&
+          (it.accessExpired || it.kvPropagationWarning != null || it.connectivityError != null)
+        ) {
+          it.copy(accessExpired = false, kvPropagationWarning = null, connectivityError = null)
+        } else {
+          it
+        }
       }
       res
     } catch (e: AccessSessionExpiredException) {
-      _session.update { it.copy(accessExpired = true) }
+      _session.update { if (it.epoch == start.epoch) it.copy(accessExpired = true) else it }
       throw e
     } catch (e: RedirectApiException) {
       if (e.status == 401) {
         if (isWithinKvGraceWindow(config.tokenSetAtMillis)) {
           _session.update {
-            it.copy(
-              kvPropagationWarning =
-              "Token was saved recently and may still be propagating across Cloudflare KV edge nodes (up to 60s).",
-            )
+            if (it.epoch ==
+              start.epoch
+            ) {
+              it.copy(kvPropagationWarning = KV_PROPAGATION_WARNING)
+            } else {
+              it
+            }
           }
-        } else {
-          prefs.clearTokenKeepUrl()
-          _session.update {
-            SessionState(
-              isBootstrapping = false,
-              isAuthenticated = false,
-              config = prefs.loadConfig(),
-              authError = "Session expired or token revoked (401 Unauthorized).",
-              epoch = it.epochFor(authenticated = false),
-            )
-          }
+        } else if (start.isAuthenticated) {
+          endSession(SESSION_EXPIRED_MESSAGE, start.epoch, beforeSessionEnd)
         }
       }
       throw e
@@ -344,13 +430,21 @@ class RedirectRepository(private val prefs: SecurePreferences, private val api: 
     }
   }
 
-  // D22: epoch changes exactly when isAuthenticated flips, in either direction. A session end therefore
-  // yields old + 1, while bootstrap re-runs, warnings, and a repeated 401 after the end keep it unchanged.
+  // D22: a sign-in changes epoch only when isAuthenticated actually flips, so bootstrap re-runs and warnings keep
+  // it. A session end always yields old + 1 (replaceSession).
   private fun SessionState.epochFor(authenticated: Boolean): Int =
     if (authenticated != isAuthenticated) epoch + 1 else epoch
 
   private fun isWithinKvGraceWindow(tokenSetAtMillis: Long): Boolean {
     if (tokenSetAtMillis <= 0L) return false
     return (System.currentTimeMillis() - tokenSetAtMillis) < ValidationUtils.KV_PROPAGATION_GRACE_MS
+  }
+
+  companion object {
+    const val SESSION_EXPIRED_MESSAGE = "Session expired or token revoked (401 Unauthorized)."
+    const val CREDENTIALS_RESET_MESSAGE = "Stored credentials could not be read. Sign in again."
+    const val KV_PROPAGATION_WARNING =
+      "Token was saved recently and may still be propagating across Cloudflare KV edge nodes (up to 60s)."
+    private const val CONNECTIVITY_FALLBACK_MESSAGE = "Could not reach the server."
   }
 }

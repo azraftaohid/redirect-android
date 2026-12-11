@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,9 +29,11 @@ class AppViewModel(private val repository: RedirectRepository) : ViewModel() {
   private val _uiState = MutableStateFlow(AppUiState(repository.session.value, currentScope))
   val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
+  private var refreshPrincipalJob: Job? = null
+
   init {
     viewModelScope.launch { repository.session.collect(::onSessionChanged) }
-    viewModelScope.launch { repository.bootstrapVerify() }
+    viewModelScope.launch { repository.ensureBootstrapped() }
   }
 
   private fun onSessionChanged(session: SessionState) {
@@ -40,6 +43,18 @@ class AppViewModel(private val repository: RedirectRepository) : ViewModel() {
       currentScope = SessionScope(session.epoch)
     }
     _uiState.value = AppUiState(session, currentScope)
+    maybeRefreshPrincipal(session)
+  }
+
+  /**
+   * An unknown principal (offline launch, Access or KV problem at bootstrap) is re-verified once the problem flag
+   * is gone, which happens on the next successful authenticated request.
+   */
+  private fun maybeRefreshPrincipal(session: SessionState) {
+    val needsPrincipal = session.isAuthenticated && !session.isBootstrapping && session.principal == null
+    val blocked = session.connectivityError != null || session.accessExpired || session.kvPropagationWarning != null
+    if (!needsPrincipal || blocked || refreshPrincipalJob?.isActive == true) return
+    refreshPrincipalJob = viewModelScope.launch { repository.refreshPrincipal() }
   }
 
   fun dismissAccessBanner() {

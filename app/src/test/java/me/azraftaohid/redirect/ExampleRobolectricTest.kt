@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
-import me.azraftaohid.redirect.data.storage.SecurePreferences
+import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.model.Principal
 import me.azraftaohid.redirect.domain.model.ServerConfig
@@ -66,8 +66,7 @@ class ExampleRobolectricTest {
 
   @Test
   fun authScreen_rendersAndExpandsZeroTrustAndKvHelp() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = RedirectRepository(SecurePreferences(context), RedirectApiClient())
+    val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
 
     composeTestRule.setContent {
       RedirectTheme {
@@ -95,8 +94,7 @@ class ExampleRobolectricTest {
   @Test
   @Config(qualifiers = "w411dp-h891dp")
   fun authScreen_focusingCfClientIdInCompactViewport_keepsFieldAndConnectButtonVisible() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = RedirectRepository(SecurePreferences(context), RedirectApiClient())
+    val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
     var viewportHeight by mutableStateOf(800.dp)
 
     composeTestRule.setContent {
@@ -128,8 +126,7 @@ class ExampleRobolectricTest {
   @Test
   @Config(qualifiers = "w411dp-h891dp")
   fun shareScreen_focusingCustomSlugInCompactViewport_keepsFieldAndSubmitButtonVisible() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = RedirectRepository(SecurePreferences(context), RedirectApiClient())
+    val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
     val vm = ShareViewModel(repo)
     var viewportHeight by mutableStateOf(800.dp)
 
@@ -208,8 +205,7 @@ class ExampleRobolectricTest {
 
   @Test
   fun settingsScreen_customToken_showsRestrictedNoticeAndHidesManagementButtons() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = RedirectRepository(SecurePreferences(context), RedirectApiClient())
+    val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
     val vm = SettingsViewModel(repo)
     val customSession = SessionState(
       isBootstrapping = false,
@@ -239,8 +235,7 @@ class ExampleRobolectricTest {
 
   @Test
   fun settingsScreen_envKeySession_showsLockdownBannerAndHidesCreationButtons() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = RedirectRepository(SecurePreferences(context), RedirectApiClient())
+    val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
     val vm = SettingsViewModel(repo)
     val envSession = SessionState(
       isBootstrapping = false,
@@ -270,8 +265,7 @@ class ExampleRobolectricTest {
 
   @Test
   fun settingsViewModel_loadsCsvIntoDynamicImporterAndRendersMapping() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = RedirectRepository(SecurePreferences(context), RedirectApiClient())
+    val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
     val vm = SettingsViewModel(repo)
     vm.openImportDialog()
     vm.loadImportFile(
@@ -313,8 +307,7 @@ class ExampleRobolectricTest {
   @Test
   @Config(qualifiers = "w900dp-h900dp")
   fun importLinksDialog_tabletWidth_rendersTwoPaneMappingAndPreviewSimultaneously() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = RedirectRepository(SecurePreferences(context), RedirectApiClient())
+    val repo = RedirectRepository(FakeCredentialStore(), RedirectApiClient())
     val vm = SettingsViewModel(repo)
     vm.openImportDialog()
     vm.loadImportFile(

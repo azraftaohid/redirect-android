@@ -113,6 +113,7 @@ data class SettingsUiState(
   val isExporting: Boolean = false,
   val exportStatusMessage: String? = null,
   val importState: ImportDialogState = ImportDialogState(),
+  val sessionActionError: String? = null,
 )
 
 class SettingsViewModel(private val repository: RedirectRepository) : ViewModel() {
@@ -263,7 +264,7 @@ class SettingsViewModel(private val repository: RedirectRepository) : ViewModel(
         repository.revokeToken(target.id)
         _uiState.update { it.copy(revokeTarget = null, isRevoking = false) }
         if (target.id == activePrincipalId) {
-          repository.logout()
+          repository.signOut()
         } else {
           refreshTokens(canManageTokens = true)
         }
@@ -277,6 +278,23 @@ class SettingsViewModel(private val repository: RedirectRepository) : ViewModel(
         }
       }
     }
+  }
+
+  /** Ends the session. The epoch change then clears this ViewModel. */
+  fun signOut() {
+    viewModelScope.launch { repository.signOut() }
+  }
+
+  fun saveZeroTrustHeaders(clientId: String, clientSecret: String) {
+    viewModelScope.launch {
+      repository.updateZeroTrustHeaders(clientId, clientSecret).onFailure { e ->
+        _uiState.update { it.copy(sessionActionError = e.message ?: "Failed to save Zero Trust headers.") }
+      }
+    }
+  }
+
+  fun dismissSessionActionError() {
+    _uiState.update { it.copy(sessionActionError = null) }
   }
 
   fun requestRevokeAll() {

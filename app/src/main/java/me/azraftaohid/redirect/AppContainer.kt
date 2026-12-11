@@ -8,7 +8,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.toRoute
 import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
-import me.azraftaohid.redirect.data.storage.SecurePreferences
+import me.azraftaohid.redirect.data.storage.CredentialStore
+import me.azraftaohid.redirect.data.storage.KeystoreCredentialStore
 import me.azraftaohid.redirect.ui.AppViewModel
 import me.azraftaohid.redirect.ui.StatsRoute
 import me.azraftaohid.redirect.ui.screens.dashboard.DashboardViewModel
@@ -20,9 +21,10 @@ import okhttp3.OkHttpClient
 
 /**
  * Process-lifetime object graph. The only place that constructs `data/` implementations.
- * [httpInterceptor] is the test seam for faking HTTP; production passes `null`.
+ * Test seam: a non-null [credentialStore] replaces [KeystoreCredentialStore], and [httpInterceptor] fakes HTTP.
+ * Production passes `null` for both.
  */
-class AppContainer(context: Context, httpInterceptor: Interceptor? = null) {
+class AppContainer(context: Context, credentialStore: CredentialStore? = null, httpInterceptor: Interceptor? = null) {
   private val appContext: Context = context.applicationContext
 
   private val okHttpClient: OkHttpClient = RedirectApiClient.defaultOkHttpClient().let { base ->
@@ -30,7 +32,7 @@ class AppContainer(context: Context, httpInterceptor: Interceptor? = null) {
   }
 
   val repository: RedirectRepository = RedirectRepository(
-    prefs = SecurePreferences(appContext),
+    credentials = credentialStore ?: KeystoreCredentialStore(appContext),
     api = RedirectApiClient(okHttpClient),
   )
 

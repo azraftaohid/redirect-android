@@ -133,6 +133,14 @@ fun SettingsScreen(
     viewModel.loadTokensIfNeeded(canManageTokens)
   }
 
+  val sessionActionError = uiState.sessionActionError
+  LaunchedEffect(sessionActionError) {
+    if (sessionActionError != null) {
+      viewModel.dismissSessionActionError()
+      snackbarHostState.showSnackbar(sessionActionError)
+    }
+  }
+
   LazyColumn(
     modifier = modifier
       .fillMaxSize()
@@ -264,7 +272,7 @@ fun SettingsScreen(
           }
 
           OutlinedButton(
-            onClick = { repository.logout() },
+            onClick = viewModel::signOut,
             colors = ButtonDefaults.outlinedButtonColors(contentColor = semantic.dangerText),
             border = BorderStroke(1.dp, semantic.dangerBorder),
             modifier = Modifier
@@ -823,7 +831,7 @@ fun SettingsScreen(
       confirmButton = {
         Button(
           onClick = {
-            repository.updateZeroTrustHeaders(cfId, cfSecret)
+            viewModel.saveZeroTrustHeaders(cfId, cfSecret)
             showZeroTrustEditDialog = false
           },
         ) {

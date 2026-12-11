@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -15,6 +16,9 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
+import me.azraftaohid.redirect.data.storage.FakeCredentialStore
+import me.azraftaohid.redirect.domain.model.RedirectApiException
+import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.ui.AppViewModel
 import me.azraftaohid.redirect.ui.screens.dashboard.DashboardViewModel
 import me.azraftaohid.redirect.ui.screens.settings.SettingsViewModel
@@ -41,9 +45,14 @@ import java.util.concurrent.atomic.AtomicInteger
 class FakeRedirectServer : Interceptor {
   val verifyCalls = AtomicInteger()
 
+  /** While set, every endpoint answers `401`, as after the token was revoked elsewhere. */
+  @Volatile var unauthorized = false
+
   override fun intercept(chain: Interceptor.Chain): Response {
     val request = chain.request()
-    val (code, body) = when (request.url.encodedPath) {
+    val (code, body) = when (if (unauthorized) "401" else request.url.encodedPath) {
+      "401" -> 401 to """{"error":{"code":"unauthorized","message":"Unauthorized"}}"""
+
       "/api/v1/auth/verify" -> {
         verifyCalls.incrementAndGet()
         200 to """{"principal":{"kind":"initial","id":"initial","name":"Initial token"}}"""
@@ -68,8 +77,10 @@ class FakeRedirectServer : Interceptor {
 
 class SessionTestApplication : RedirectApplication() {
   val server = FakeRedirectServer()
+  val credentials = FakeCredentialStore()
 
-  override fun createContainer(): AppContainer = AppContainer(this, httpInterceptor = server)
+  override fun createContainer(): AppContainer =
+    AppContainer(this, credentialStore = credentials, httpInterceptor = server)
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -77,6 +88,10 @@ class SessionTestApplication : RedirectApplication() {
 class SessionUiTest {
   @get:Rule
   val composeRule = createEmptyComposeRule()
+
+  private companion object {
+    const val BOOTSTRAP_TIMEOUT_MS = 5_000L
+  }
 
   private val app: SessionTestApplication get() = ApplicationProvider.getApplicationContext()
   private val container: AppContainer get() = app.container
@@ -198,6 +213,44 @@ class SessionUiTest {
   }
 
   @Test
+  fun endSession_clearsEverySessionViewModelBeforeAuthScreenShows() {
+    // Stored outside the KV grace window, so a 401 ends the session.
+    app.credentials.save(ServerConfig(baseUrl = "https://go.example.com", apiToken = "tok-old", tokenSetAtMillis = 1L))
+    val scenario = launch()
+    // Bootstrap verifies on an IO thread, which waitForIdle() does not track.
+    composeRule.waitUntil(BOOTSTRAP_TIMEOUT_MS) {
+      composeRule.onAllNodesWithTag("nav_tab_links").fetchSemanticsNodes().isNotEmpty()
+    }
+    val appVm = appViewModel(scenario)
+    val sessionVms = sessionViewModels(appVm)
+    val clearedWhileUiAuthenticated = mutableMapOf<String, Boolean>()
+    sessionVms.forEach { (name, vm) ->
+      vm.addCloseable { clearedWhileUiAuthenticated[name] = appVm.uiState.value.session.isAuthenticated }
+    }
+
+    app.server.unauthorized = true
+    val failure = runBlocking {
+      try {
+        container.repository.listLinks()
+        null
+      } catch (e: RedirectApiException) {
+        e
+      }
+    }
+    assertEquals(401, failure?.status)
+    composeRule.waitForIdle()
+
+    // The expired-session banner and the kept Zero Trust fields can push the button below the fold.
+    composeRule.onNodeWithTag("auth_connect_button").assertExists()
+    composeRule.onNodeWithTag("nav_tab_links").assertDoesNotExist()
+    assertEquals(sessionVms.keys, clearedWhileUiAuthenticated.keys)
+    clearedWhileUiAuthenticated.forEach { (name, uiWasAuthenticated) ->
+      assertTrue("$name was cleared after the UI left the session", uiWasAuthenticated)
+    }
+    sessionVms.forEach { (name, vm) -> assertFalse("$name scope still active", vm.viewModelScope.isActive) }
+  }
+
+  @Test
   fun signOutThenSignIn_yieldsFreshSessionViewModels() {
     val scenario = launch()
     signIn()
@@ -205,7 +258,7 @@ class SessionUiTest {
     val firstEpoch = appVm.uiState.value.session.epoch
     val first = sessionViewModels(appVm)
 
-    scenario.onActivity { container.repository.logout() }
+    runBlocking { container.repository.signOut() }
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("auth_connect_button").assertIsDisplayed()
     assertEquals(firstEpoch + 1, appVm.uiState.value.session.epoch)
