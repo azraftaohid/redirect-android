@@ -12,10 +12,12 @@ import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.domain.importer.FieldMappingMode
 import me.azraftaohid.redirect.domain.importer.ImportTargetField
 import me.azraftaohid.redirect.domain.importer.SlashDateOrder
+import me.azraftaohid.redirect.domain.importer.ValidTransformedImportItem
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
 import me.azraftaohid.redirect.domain.model.ImportInterruptedException
 import me.azraftaohid.redirect.domain.model.ImportLinkInput
 import me.azraftaohid.redirect.domain.model.ServerConfig
+import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.testing.FakeDocumentStore
 import me.azraftaohid.redirect.testing.FakeHttp
 import me.azraftaohid.redirect.testing.MainDispatcherRule
@@ -397,5 +399,25 @@ class ImportViewModelTest {
 
     assertNull(repo.pendingImport.value)
     assertNull(vm.resumePrompt.value)
+  }
+
+  @Test
+  fun assignClientSlugs_gives8CharUniqueSlugsOnlyToSluglessRows() {
+    val links = listOf("keep", null, "", null).mapIndexed { i, slug ->
+      ValidTransformedImportItem(i, ImportLinkInput(slug = slug, targetUrl = "https://example.com/$i"))
+    } +
+      (4 until 2_000).map { i -> ValidTransformedImportItem(i, ImportLinkInput(targetUrl = "https://example.com/$i")) }
+
+    val assigned = ImportViewModel.assignClientSlugs(links)
+
+    assertEquals("keep", assigned[0].link.slug)
+    assertEquals(links.map { it.originalIndex }, assigned.map { it.originalIndex })
+    val generated = assigned.drop(1).map { it.link.slug!! }
+    generated.forEach {
+      assertEquals(8, it.length)
+      assertNull(ValidationUtils.validateSlug(it))
+    }
+    val all = assigned.map { it.link.slug!!.lowercase() }
+    assertEquals(all.size, all.toSet().size)
   }
 }

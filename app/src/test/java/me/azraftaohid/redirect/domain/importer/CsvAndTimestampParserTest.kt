@@ -9,7 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Slash dates (§6.1, D16). */
+/** CSV parsing and import timestamps, including slash dates (§6.1, D16). */
 class CsvAndTimestampParserTest {
   private fun parsed(raw: String, order: SlashDateOrder = MONTH_FIRST) = parseImportTimestamp(raw, order).getOrNull()
 
@@ -60,5 +60,54 @@ class CsvAndTimestampParserTest {
     assertEquals(25 to 12, CsvAndTimestampParser.ambiguousSlashDateParts(" 25/12/2026 08:00 +01:00"))
     assertNull(CsvAndTimestampParser.ambiguousSlashDateParts("2026/12/25"))
     assertNull(CsvAndTimestampParser.ambiguousSlashDateParts("2026-12-25"))
+  }
+
+  @Test
+  fun csvParser_parsesBomDelimitedQuotedMultilineAndHeaderlessRows() {
+    val csv = "\uFEFFurl;short;note;tags\n" +
+      "\"https://example.com/a\";\"alpha\";\"line1\nline2\";\"one,two\"\n" +
+      "\"https://example.com/b\";\"beta\";\"said \"\"hi\"\"\";\"three\""
+    val res = CsvAndTimestampParser.parseCsvContent(csv)
+    assertTrue(res is CsvParseResult.Success)
+    val success = res as CsvParseResult.Success
+    assertEquals(';', success.delimiter)
+    assertEquals(listOf("url", "short", "note", "tags"), success.headers)
+    assertEquals(2, success.rows.size)
+    assertEquals("line1\nline2", success.rows[0]["note"])
+    assertEquals("said \"hi\"", success.rows[1]["note"])
+
+    val singleRow = "https://example.com/only,onlyslug"
+    assertTrue(CsvAndTimestampParser.parseCsvContent(singleRow, hasHeader = true) is CsvParseResult.Error)
+    val headerless = CsvAndTimestampParser.parseCsvContent(singleRow, hasHeader = false) as CsvParseResult.Success
+    assertEquals(listOf("Column 1", "Column 2"), headerless.headers)
+    assertEquals("https://example.com/only", headerless.rows[0]["Column 1"])
+  }
+
+  @Test
+  fun timestampParser_handlesMultiFormatAndRejectsInvalidCalendarDates() {
+    assertEquals(
+      "2026-02-28T00:00:00.000Z",
+      CsvAndTimestampParser.parseImportTimestamp("2026-02-28").getOrNull(),
+    )
+    assertEquals(
+      "2026-02-28T00:00:00.000Z",
+      CsvAndTimestampParser.parseImportTimestamp("20260228").getOrNull(),
+    )
+    assertEquals(
+      "2026-02-28T12:30:45.123Z",
+      CsvAndTimestampParser.parseImportTimestamp("2026-02-28 12:30:45.123").getOrNull(),
+    )
+    assertEquals(
+      "2026-02-28T06:30:00.000Z",
+      CsvAndTimestampParser.parseImportTimestamp("2026-02-28T12:00:00+05:30").getOrNull(),
+    )
+    // Epoch seconds -> 1700000000 -> 2023-11-14T22:13:20.000Z
+    assertEquals(
+      "2023-11-14T22:13:20.000Z",
+      CsvAndTimestampParser.parseImportTimestamp(1_700_000_000L).getOrNull(),
+    )
+    // Non-leap Feb 29 must fail
+    assertTrue(CsvAndTimestampParser.parseImportTimestamp("2025-02-29").isFailure)
+    assertTrue(CsvAndTimestampParser.parseImportTimestamp("20260230").isFailure)
   }
 }
