@@ -3,6 +3,7 @@ package me.azraftaohid.redirect.data.storage
 import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.serialization.json.Json
@@ -12,6 +13,7 @@ import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.KeyStoreException
 import java.security.ProviderException
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -41,66 +43,72 @@ interface CredentialStore {
 /**
  * AES-256-GCM with a non-exportable `AndroidKeyStore` key. Stores `Base64(iv ‖ ciphertext)` of the JSON-encoded
  * [ServerConfig] under one entry of the private `credentials` preferences. `AndroidKeyStore` is touched only inside
- * [load], [save], and [clear].
+ * [load], [save], and [clear], which are serialized by one lock.
  */
 class KeystoreCredentialStore(context: Context) : CredentialStore {
   private val appContext: Context = context.applicationContext
   private val prefs: SharedPreferences by lazy { appContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE) }
   private val json = Json { ignoreUnknownKeys = true }
+  private val lock = Any()
 
   override fun load(): StoredCredentials {
-    val encoded = prefs.getString(KEY_CONFIG, null) ?: return StoredCredentials(ServerConfig(), wasReset = false)
-    return try {
-      val blob = Base64.decode(encoded, Base64.NO_WRAP)
-      require(blob.size > IV_BYTES) { "Credential blob too short" }
-      val key = keyStore().getKey(KEY_ALIAS, null) as? SecretKey
-        ?: throw KeyStoreException("Credential key is missing")
-      val cipher = Cipher.getInstance(TRANSFORMATION)
-      cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, blob, 0, IV_BYTES))
-      val plain = cipher.doFinal(blob, IV_BYTES, blob.size - IV_BYTES)
-      StoredCredentials(json.decodeFromString(ServerConfig.serializer(), plain.decodeToString()), wasReset = false)
-    } catch (_: GeneralSecurityException) {
-      reset()
-    } catch (_: ProviderException) {
-      reset()
-    } catch (_: IOException) {
-      reset()
-    } catch (_: IllegalArgumentException) {
-      // Also covers kotlinx.serialization.SerializationException.
-      reset()
+    synchronized(lock) {
+      val encoded = prefs.getString(KEY_CONFIG, null) ?: return StoredCredentials(ServerConfig(), wasReset = false)
+      return try {
+        val blob = Base64.decode(encoded, Base64.NO_WRAP)
+        require(blob.size > IV_BYTES) { "Credential blob too short" }
+        val key = keyStore().getKey(KEY_ALIAS, null) as? SecretKey
+          ?: throw KeyStoreException("Credential key is missing")
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, blob, 0, IV_BYTES))
+        val plain = cipher.doFinal(blob, IV_BYTES, blob.size - IV_BYTES)
+        StoredCredentials(json.decodeFromString(ServerConfig.serializer(), plain.decodeToString()), wasReset = false)
+      } catch (_: GeneralSecurityException) {
+        reset()
+      } catch (_: ProviderException) {
+        reset()
+      } catch (_: IOException) {
+        reset()
+      } catch (_: IllegalArgumentException) {
+        // Also covers kotlinx.serialization.SerializationException.
+        reset()
+      }
     }
   }
 
   override fun save(config: ServerConfig) {
-    val encoded = try {
-      val cipher = Cipher.getInstance(TRANSFORMATION)
-      cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-      val iv = cipher.iv
-      check(iv.size == IV_BYTES) { "Unexpected IV length" }
-      val ciphertext = cipher.doFinal(json.encodeToString(ServerConfig.serializer(), config).encodeToByteArray())
-      Base64.encodeToString(iv + ciphertext, Base64.NO_WRAP)
-    } catch (e: GeneralSecurityException) {
-      throw CredentialSaveException(e)
-    } catch (e: ProviderException) {
-      throw CredentialSaveException(e)
-    } catch (e: IOException) {
-      throw CredentialSaveException(e)
-    } catch (e: IllegalStateException) {
-      throw CredentialSaveException(e)
+    synchronized(lock) {
+      val encoded = try {
+        val cipher = encryptCipherHealingKey()
+        val iv = cipher.iv
+        check(iv.size == IV_BYTES) { "Unexpected IV length" }
+        val ciphertext = cipher.doFinal(json.encodeToString(ServerConfig.serializer(), config).encodeToByteArray())
+        Base64.encodeToString(iv + ciphertext, Base64.NO_WRAP)
+      } catch (e: GeneralSecurityException) {
+        throw CredentialSaveException(e)
+      } catch (e: ProviderException) {
+        throw CredentialSaveException(e)
+      } catch (e: IOException) {
+        throw CredentialSaveException(e)
+      } catch (e: IllegalStateException) {
+        throw CredentialSaveException(e)
+      }
+      if (!prefs.edit().putString(KEY_CONFIG, encoded).commit()) throw CredentialSaveException()
     }
-    if (!prefs.edit().putString(KEY_CONFIG, encoded).commit()) throw CredentialSaveException()
   }
 
   override fun clear(keepBaseUrl: Boolean) {
-    val baseUrl = if (keepBaseUrl) load().config.baseUrl else ""
-    if (baseUrl.isEmpty()) {
-      deleteAll()
-      return
-    }
-    try {
-      save(ServerConfig(baseUrl = baseUrl))
-    } catch (_: CredentialSaveException) {
-      deleteAll()
+    synchronized(lock) {
+      val baseUrl = if (keepBaseUrl) load().config.baseUrl else ""
+      if (baseUrl.isEmpty()) {
+        deleteAll()
+        return
+      }
+      try {
+        save(ServerConfig(baseUrl = baseUrl))
+      } catch (_: CredentialSaveException) {
+        deleteAll()
+      }
     }
   }
 
@@ -109,8 +117,34 @@ class KeystoreCredentialStore(context: Context) : CredentialStore {
     return StoredCredentials(ServerConfig(), wasReset = true)
   }
 
+  /**
+   * An encryption cipher. If the key fails, it is deleted and regenerated once, but only when it is orphaned (no stored
+   * blob) or permanently broken: a transient failure must never destroy the key behind stored credentials.
+   */
+  private fun encryptCipherHealingKey(): Cipher = try {
+    encryptCipher()
+  } catch (e: GeneralSecurityException) {
+    encryptCipherWithFreshKey(e)
+  } catch (e: ProviderException) {
+    encryptCipherWithFreshKey(e)
+  }
+
+  private fun encryptCipherWithFreshKey(failure: Exception): Cipher {
+    val keyIsBroken = failure is KeyPermanentlyInvalidatedException || failure is UnrecoverableKeyException
+    if (!keyIsBroken && prefs.contains(KEY_CONFIG)) throw failure
+    deleteKey()
+    return encryptCipher()
+  }
+
+  private fun encryptCipher(): Cipher =
+    Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, getOrCreateKey()) }
+
   private fun deleteAll() {
     prefs.edit().remove(KEY_CONFIG).commit()
+    deleteKey()
+  }
+
+  private fun deleteKey() {
     try {
       keyStore().deleteEntry(KEY_ALIAS)
     } catch (_: GeneralSecurityException) {

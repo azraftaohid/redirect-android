@@ -12,6 +12,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import me.azraftaohid.redirect.data.storage.CredentialStore
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
 import me.azraftaohid.redirect.domain.model.ImportInterruptedException
@@ -34,6 +35,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 class RedirectRepositoryTest {
   private val stale = ServerConfig(
@@ -335,6 +340,164 @@ class RedirectRepositoryTest {
     assertEquals(afterSignOut, repo.session.value.epoch)
   }
 
+  // --- connect, token rotation, and races with a session end (F2, F5) ---
+
+  /** Delegates to a [FakeCredentialStore]; the next [save] first runs [onNextSave], once. */
+  private class HookedStore(val fake: FakeCredentialStore) : CredentialStore by fake {
+    val onNextSave = AtomicReference<(() -> Unit)?>(null)
+
+    override fun save(config: ServerConfig) {
+      onNextSave.getAndSet(null)?.invoke()
+      fake.save(config)
+    }
+  }
+
+  private fun hookedSession(reply: (String) -> Reply): Pair<RedirectRepository, HookedStore> {
+    val store = HookedStore(FakeCredentialStore(stale))
+    http.handler = { reply(it.path) }
+    val repo = RedirectRepository(store, http.apiClient())
+    runBlocking { repo.ensureBootstrapped() }
+    assertTrue(repo.session.value.isAuthenticated)
+    return repo to store
+  }
+
+  /**
+   * While the next save runs, starts [racer] on another thread and gives it [RACE_WINDOW_MS] to finish. Without
+   * serialization the racer completes before the save lands; with it, the racer waits for the save. Returns the
+   * racer thread, which the caller joins.
+   */
+  private fun HookedStore.raceInsideNextSave(racer: suspend () -> Unit): AtomicReference<Thread> {
+    val started = AtomicReference<Thread>()
+    onNextSave.set {
+      val t = thread { runBlocking { racer() } }
+      started.set(t)
+      t.join(RACE_WINDOW_MS)
+    }
+    return started
+  }
+
+  @Test
+  fun connect_cancelledDuringVerify_resetsConnecting_andStoresNothing() {
+    val store = FakeCredentialStore()
+    val repo = repository(store)
+    runBlocking { repo.ensureBootstrapped() }
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    http.handler = {
+      entered.countDown()
+      release.await(5, TimeUnit.SECONDS)
+      FakeHttp.principal()
+    }
+
+    runBlocking {
+      val job = launch(Dispatchers.Default) { repo.connect("https://go.example.com", "tok-2", "", "") }
+      assertTrue(entered.await(5, TimeUnit.SECONDS))
+      assertTrue(repo.session.value.isConnecting)
+      job.cancel()
+      // verifyAuth now returns a principal to a cancelled caller.
+      release.countDown()
+      job.join()
+    }
+
+    val s = repo.session.value
+    assertFalse("AuthScreen must not stay in Verifying…", s.isConnecting)
+    assertFalse(s.isAuthenticated)
+    assertNull("a cancelled connect must not store credentials", store.stored)
+  }
+
+  @Test
+  fun rotateInitialToken_updatesStoredCredentialsAndSessionConfig() {
+    val (repo, store) = bootstrapWith(stale) { path ->
+      if (path == ROTATE) rotated("tok-rotated") else FakeHttp.principal()
+    }
+    val epoch = repo.session.value.epoch
+
+    runBlocking { repo.rotateInitialToken() }
+
+    val s = repo.session.value
+    assertEquals(epoch, s.epoch)
+    assertEquals("tok-rotated", s.config.apiToken)
+    assertTrue(s.config.tokenSetAtMillis > stale.tokenSetAtMillis)
+    assertEquals(s.config, store.stored)
+    assertEquals("cf-id", store.stored?.cfAccessClientId)
+    assertEquals("Bearer tok-rotated", http.calls(VERIFY).last().request.header("Authorization"))
+  }
+
+  @Test
+  fun rotateInitialToken_signedOutMeanwhile_neverWritesTheNewToken() {
+    lateinit var repo: RedirectRepository
+    val (r, store) = bootstrapWith(stale) { path ->
+      if (path == ROTATE) {
+        // The sign-out completes while the rotation is on the wire.
+        runBlocking { repo.signOut() }
+        rotated("tok-rotated")
+      } else {
+        FakeHttp.principal()
+      }
+    }
+    repo = r
+    val signedOutEpoch = repo.session.value.epoch + 1
+
+    runBlocking { repo.rotateInitialToken() }
+
+    val s = repo.session.value
+    assertEquals(signedOutEpoch, s.epoch)
+    assertNoSessionSecrets(s)
+    assertEquals(ServerConfig(baseUrl = stale.baseUrl), s.config)
+    assertEquals(ServerConfig(baseUrl = stale.baseUrl), store.stored)
+  }
+
+  @Test
+  fun updateZeroTrustHeaders_racingSignOut_cannotResurrectCredentials() {
+    val (repo, store) = hookedSession { FakeHttp.principal() }
+    val racer = store.raceInsideNextSave { repo.signOut() }
+
+    runBlocking { repo.updateZeroTrustHeaders("new-id", "new-secret") }
+    racer.get().join()
+
+    val s = repo.session.value
+    assertNoSessionSecrets(s)
+    assertEquals(ServerConfig(baseUrl = stale.baseUrl), s.config)
+    assertEquals(ServerConfig(baseUrl = stale.baseUrl), store.fake.stored)
+  }
+
+  @Test
+  fun updateZeroTrustHeaders_racingEndSession_cannotResurrectTheToken() {
+    var revoked = false
+    val (repo, store) = hookedSession { path ->
+      if (revoked && path == LINKS) FakeHttp.error(401) else FakeHttp.principal()
+    }
+    revoked = true
+    val racer = store.raceInsideNextSave { repo.listLinksFailure() }
+
+    runBlocking { repo.updateZeroTrustHeaders("new-id", "new-secret") }
+    racer.get().join()
+
+    val s = repo.session.value
+    assertNoSessionSecrets(s)
+    assertEquals(RedirectRepository.SESSION_EXPIRED_MESSAGE, s.authError)
+    val expected = stale.copy(
+      apiToken = "",
+      tokenSetAtMillis = 0L,
+      cfAccessClientId = "new-id",
+      cfAccessClientSecret = "new-secret",
+    )
+    assertEquals("endSession keeps the Zero Trust headers saved before it (D11)", expected, s.config)
+    assertEquals(expected, store.fake.stored)
+  }
+
+  @Test
+  fun updateZeroTrustHeaders_afterSignOut_failsAndStoresNothing() {
+    val (repo, store) = bootstrapWith(stale) { FakeHttp.principal() }
+    runBlocking { repo.signOut() }
+
+    val result = runBlocking { repo.updateZeroTrustHeaders("new-id", "new-secret") }
+
+    assertTrue(result.isFailure)
+    assertEquals(ServerConfig(baseUrl = stale.baseUrl), store.stored)
+    assertEquals(ServerConfig(baseUrl = stale.baseUrl), repo.session.value.config)
+  }
+
   // --- transfers (§6.2, §6.3) ---
 
   private val items = (0 until 501).map { i ->
@@ -595,5 +758,15 @@ class RedirectRepositoryTest {
 
     assertEquals("Export exceeds 100,000 links", e?.message)
     assertEquals(RedirectRepository.MAX_EXPORT_PAGES, http.calls(EXPORT).size)
+  }
+
+  private fun rotated(token: String) = Reply(
+    200,
+    """{"token":"$token","id":"initial","name":"Initial","isInitial":true,"preview":"rdir_…abcd"}""",
+  )
+
+  private companion object {
+    const val ROTATE = "/api/v1/tokens/initial/rotate"
+    const val RACE_WINDOW_MS = 300L
   }
 }
