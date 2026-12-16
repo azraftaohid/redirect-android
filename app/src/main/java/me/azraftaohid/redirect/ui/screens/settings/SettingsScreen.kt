@@ -159,12 +159,8 @@ fun SettingsScreen(
             InsecureConnectionWarning()
           }
 
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
+          val zeroTrustStatus: @Composable (Modifier) -> Unit = { statusModifier ->
+            Column(modifier = statusModifier) {
               Text(
                 text = stringResource(R.string.settings_zero_trust),
                 style = MaterialTheme.typography.labelSmall,
@@ -181,6 +177,8 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodyMedium,
               )
             }
+          }
+          val configureZeroTrustButton: @Composable () -> Unit = {
             TextButton(
               onClick = { showZeroTrustEditDialog = true },
               modifier = Modifier.testTag("settings_edit_zero_trust_button"),
@@ -188,6 +186,22 @@ fun SettingsScreen(
               Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
               Text("Configure")
+            }
+          }
+          // At large font scales a side-by-side row leaves the status too narrow and breaks words mid-way.
+          if (LocalConfiguration.current.fontScale >= 1.5f) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+              zeroTrustStatus(Modifier.fillMaxWidth())
+              configureZeroTrustButton()
+            }
+          } else {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              zeroTrustStatus(Modifier.weight(1f))
+              configureZeroTrustButton()
             }
           }
 
@@ -295,19 +309,34 @@ fun SettingsScreen(
           modifier = Modifier.padding(16.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
+          val tokensTitle: @Composable (Modifier) -> Unit = { titleModifier ->
             Text(
               text = stringResource(R.string.settings_tokens_title),
               style = MaterialTheme.typography.titleLarge,
+              modifier = titleModifier,
             )
+          }
+          val refreshTokensButton: @Composable () -> Unit = {
             if (canManageTokens) {
               TextButton(onClick = viewModel::refreshTokens) {
                 Text("Refresh")
               }
+            }
+          }
+          // The title takes the remaining width so "Refresh" keeps its own; at large font scales they stack.
+          if (LocalConfiguration.current.fontScale >= 1.5f) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+              tokensTitle(Modifier.fillMaxWidth())
+              refreshTokensButton()
+            }
+          } else {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              tokensTitle(Modifier.weight(1f))
+              refreshTokensButton()
             }
           }
 
