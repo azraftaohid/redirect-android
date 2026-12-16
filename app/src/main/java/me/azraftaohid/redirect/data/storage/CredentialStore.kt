@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import kotlinx.serialization.json.Json
 import me.azraftaohid.redirect.domain.model.ServerConfig
 import java.io.IOException
@@ -140,7 +141,7 @@ class KeystoreCredentialStore(context: Context) : CredentialStore {
     Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, getOrCreateKey()) }
 
   private fun deleteAll() {
-    prefs.edit().remove(KEY_CONFIG).commit()
+    prefs.edit(commit = true) { remove(KEY_CONFIG) }
     deleteKey()
   }
 

@@ -2,8 +2,8 @@ package me.azraftaohid.redirect.platform
 
 import android.content.Context
 import android.database.Cursor
-import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -42,18 +42,18 @@ class ContentResolverDocumentStore(context: Context) : DocumentStore {
       if (cursor.isNull(idx)) null else cursor.getLong(idx)
     }
     if (declared != null && declared > maxBytes) throw tooLarge(maxBytes)
-    val stream = resolver.openInputStream(Uri.parse(uri)) ?: throw FileNotFoundException("Could not open the file.")
+    val stream = resolver.openInputStream(uri.toUri()) ?: throw FileNotFoundException("Could not open the file.")
     stream.use { readBounded(it, maxBytes) }.toString(Charsets.UTF_8.name())
   }
 
   override suspend fun writeText(uri: String, text: String): Result<Unit> = io {
-    val stream = resolver.openOutputStream(Uri.parse(uri), "wt")
+    val stream = resolver.openOutputStream(uri.toUri(), "wt")
       ?: throw FileNotFoundException("Could not open the destination file.")
     stream.use { it.write(text.toByteArray(Charsets.UTF_8)) }
   }
 
   private fun <T> queryColumn(uri: String, column: String, read: (Cursor, Int) -> T?): T? =
-    resolver.query(Uri.parse(uri), arrayOf(column), null, null, null)?.use { cursor ->
+    resolver.query(uri.toUri(), arrayOf(column), null, null, null)?.use { cursor ->
       val idx = cursor.getColumnIndex(column)
       if (idx >= 0 && cursor.moveToFirst()) read(cursor, idx) else null
     }
@@ -73,7 +73,14 @@ class ContentResolverDocumentStore(context: Context) : DocumentStore {
     }
   }
 
-  private fun tooLarge(maxBytes: Long) = IOException("The file is larger than ${maxBytes / (1024 * 1024)} MB.")
+  private fun tooLarge(maxBytes: Long): IOException {
+    val limit = when {
+      maxBytes >= MIB -> "${maxBytes / MIB} MB"
+      maxBytes >= KIB -> "${maxBytes / KIB} KB"
+      else -> "$maxBytes bytes"
+    }
+    return IOException("The file is larger than $limit.")
+  }
 
   private suspend fun <T> io(block: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {
     try {
@@ -83,5 +90,10 @@ class ContentResolverDocumentStore(context: Context) : DocumentStore {
     } catch (e: SecurityException) {
       Result.failure(e)
     }
+  }
+
+  private companion object {
+    const val KIB = 1024L
+    const val MIB = 1024L * 1024L
   }
 }

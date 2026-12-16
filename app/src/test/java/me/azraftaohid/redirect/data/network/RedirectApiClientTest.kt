@@ -75,6 +75,19 @@ class RedirectApiClientTest {
   }
 
   @Test
+  fun initialTokenPing_acceptsOnly200And401() {
+    listOf(200, 401).forEach { code ->
+      http.handler = { FakeHttp.error(code) }
+      runBlocking { api.bootstrapInitialTokenPing("http://go.example.com") }
+    }
+    listOf(404, 500).forEach { code ->
+      http.handler = { FakeHttp.error(code) }
+      val e = failureOf<RedirectApiException> { api.bootstrapInitialTokenPing("http://go.example.com") }
+      assertEquals(code, e.status)
+    }
+  }
+
+  @Test
   fun otherRedirects_areAccessExpired() {
     listOf(
       "https://team.cloudflareaccess.com/cdn-cgi/access/login", // another host

@@ -41,13 +41,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -98,7 +99,10 @@ fun LinkFormSheet(
   initialTargetUrl: String = "",
 ) {
   val isEdit = existingLink != null
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val sheetState = rememberBottomSheetState(
+    initialValue = SheetValue.Hidden,
+    enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+  )
   val semantic = LocalSemanticColors.current
 
   // Drafts survive rotation and process death (§5.3); they reset when the sheet opens for another link.
@@ -239,7 +243,7 @@ fun LinkFormSheet(
             .bringIntoViewOnFocus(focusState, LinkFormFocusField.SLUG)
             .testTag("form_slug_input"),
         )
-        if (isEdit && existingLink != null && slug.trim() != existingLink.slug) {
+        if (isEdit && slug.trim() != existingLink.slug) {
           Surface(
             color = semantic.warningBg,
             border = BorderStroke(1.dp, semantic.warningBorder),
@@ -502,7 +506,7 @@ fun LinkFormSheet(
                 ),
               )
             } else {
-              val orig = existingLink!!
+              val orig = existingLink
               val trimmedTitle = title.trim().ifEmpty { null }
               val origTitle = orig.title?.trim()?.ifEmpty { null }
               val patch = LinkPatch(

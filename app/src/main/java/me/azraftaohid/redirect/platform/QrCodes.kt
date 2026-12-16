@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -35,7 +36,7 @@ object QrCodes {
         pixels[rowOffset + x] = if (matrix[x, y]) Color.BLACK else Color.WHITE
       }
     }
-    return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+    return createBitmap(width, height).apply {
       setPixels(pixels, 0, width, 0, 0, width, height)
     }
   }

@@ -294,14 +294,15 @@ object CsvAndTimestampParser {
     }
   }
 
-  /** Milliseconds east of UTC for `Z`, `GMT`, `UTC`, `+HH:MM`, `-HHMM`, or blank (UTC). */
-  private fun utcOffsetMillis(zone: String): Long {
+  /** Milliseconds east of UTC for `Z`, `GMT`, `UTC`, `+HH:MM`, `-HHMM`, or blank (UTC); `null` when out of range. */
+  private fun utcOffsetMillis(zone: String): Long? {
     val tz = zone.uppercase(Locale.US)
     if (tz.isEmpty() || tz == "Z" || tz == "GMT" || tz == "UTC") return 0L
     val sign = if (tz[0] == '-') -1L else 1L
     val digits = tz.substring(1).replace(":", "")
     val hours = digits.substring(0, 2).toIntOrNull() ?: 0
     val minutes = digits.substring(2, 4).toIntOrNull() ?: 0
+    if (hours !in 0..23 || minutes !in 0..59) return null
     return sign * ((hours * 60L) + minutes) * 60_000L
   }
 
@@ -392,6 +393,7 @@ object CsvAndTimestampParser {
         ms,
       ) ?: return Result.failure(IllegalArgumentException("Invalid timestamp \"${trimmed.take(64)}\"."))
       val offsetMs = utcOffsetMillis(m.groupValues[8])
+        ?: return Result.failure(IllegalArgumentException("Invalid timestamp \"${trimmed.take(64)}\"."))
       val finalMillis = baseUtc - offsetMs
       if (!isValidYearRange(finalMillis)) {
         return Result.failure(IllegalArgumentException("Invalid timestamp \"${trimmed.take(64)}\"."))
@@ -422,6 +424,7 @@ object CsvAndTimestampParser {
       val baseMillis = buildValidatedUtcMillis(y, mo, da, h, mi, se)
         ?: return Result.failure(IllegalArgumentException("Invalid calendar date \"${trimmed.take(64)}\"."))
       val offsetMs = utcOffsetMillis(m.groupValues[10])
+        ?: return Result.failure(IllegalArgumentException("Invalid timestamp \"${trimmed.take(64)}\"."))
       val finalMillis = baseMillis - offsetMs
       if (!isValidYearRange(finalMillis)) {
         return Result.failure(IllegalArgumentException("Invalid timestamp \"${trimmed.take(64)}\"."))

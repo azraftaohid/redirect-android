@@ -19,7 +19,7 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
-  val keystorePath = providers.environmentVariable("KEYSTORE_PATH").orNull
+  val keystorePath = providers.environmentVariable("KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
   val releaseSigning = keystorePath?.let { path ->
     signingConfigs.create("release") {
       storeFile = file(path)

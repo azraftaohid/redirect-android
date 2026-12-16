@@ -43,6 +43,15 @@ class CsvAndTimestampParserTest {
   }
 
   @Test
+  fun outOfRangeOffset_fails() {
+    assertTrue(parseImportTimestamp("2026-02-28T12:00:00+99:99").isFailure)
+    assertTrue(parseImportTimestamp("2026-02-28T12:00:00+24:00").isFailure)
+    assertTrue(parseImportTimestamp("2026-02-28T12:00:00-05:60").isFailure)
+    assertTrue(parseImportTimestamp("2026/02/28 12:00 +9999").isFailure)
+    assertEquals("2026-02-28T12:00:00.000Z", parsed("2026-02-28T23:59:00+11:59"))
+  }
+
+  @Test
   fun detectSlashDateOrder_coversEveryCase() {
     assertEquals("first part > 12", DAY_FIRST, detectSlashDateOrder(listOf("01/02/2026", "25/12/2026")))
     assertEquals("second part > 12", MONTH_FIRST, detectSlashDateOrder(listOf("12/25/2026", "01/02/2026")))

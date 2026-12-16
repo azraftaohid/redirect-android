@@ -271,7 +271,7 @@ object DynamicImporter {
           index = index,
           slug = cleanSlug.orEmpty(),
           code = "validation_error",
-          message = tagsError!!,
+          message = tagsError,
           clientErrors = clientErrors,
           clientFailedResults = clientFailedResults,
         )
@@ -845,7 +845,7 @@ object DynamicImporter {
           index = index,
           slug = cleanedSlugCandidate,
           code = rowErrorCode,
-          message = rowErrorMessage!!,
+          message = rowErrorMessage,
           clientErrors = clientErrors,
           clientFailedResults = clientFailedResults,
         )

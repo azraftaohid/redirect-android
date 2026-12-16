@@ -172,7 +172,7 @@ class ImportViewModelTest {
     state = vm.uiState.value
     assertEquals(SlashDateOrder.MONTH_FIRST, state.slashDateOrder)
     assertEquals(listOf("2030-01-02T00:00:00.000Z"), state.transformedResult!!.validItems.map { it.link.expiresAt })
-    assertEquals("25/12/2030 has no month 25", 1, state.transformedResult!!.clientErrors.size)
+    assertEquals("25/12/2030 has no month 25", 1, state.transformedResult.clientErrors.size)
 
     // The user's choice survives a mapping edit.
     vm.updateFieldMode(ImportTargetField.TITLE, FieldMappingMode.OMIT)

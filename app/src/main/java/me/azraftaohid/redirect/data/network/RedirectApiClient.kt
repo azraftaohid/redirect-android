@@ -68,6 +68,13 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     client.newCall(req).execute().use { response ->
       // 401 is expected when bootstrapping unauthenticated initial_token
       diagnoseNonJson(response)
+      if (response.code != 401 && response.code != 200) {
+        throw RedirectApiException(
+          status = response.code,
+          code = "http_${response.code}",
+          message = "Request failed with HTTP ${response.code}",
+        )
+      }
     }
   }
 
