@@ -794,6 +794,7 @@ fun SettingsScreen(
       onCancelImport = importViewModel::cancelImport,
       onRetryFailedRows = importViewModel::retryFailedImport,
       onSlashDateOrderChange = importViewModel::setSlashDateOrder,
+      onRetryResume = importViewModel::resumePendingImport,
     )
   }
 

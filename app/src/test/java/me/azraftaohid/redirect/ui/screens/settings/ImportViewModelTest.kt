@@ -288,6 +288,10 @@ class ImportViewModelTest {
     vm.load("url\nhttps://example.com/a")
 
     vm.startImport()
+    assertTrue("a second tap is blocked at once", vm.uiState.value.isImporting)
+    scheduler.runCurrent()
+    assertTrue("slug assignment must not run on the main dispatcher", vm.uiState.value.uploadItems.isEmpty())
+    compute.scheduler.advanceUntilIdle()
     scheduler.runCurrent()
     assertTrue(entered.await(5, TimeUnit.SECONDS))
     vm.cancelImport()
@@ -304,10 +308,117 @@ class ImportViewModelTest {
     assertNull(vm.uiState.value.importError)
   }
 
+  /** A source row that fails client validation: it points back at the server itself. */
+  private val loopRow = "https://go.example.com/loop"
+
+  private fun assertAddsUp(vm: ImportViewModel, total: Int) {
+    val summary = vm.uiState.value.result!!.summary
+    assertEquals(total, summary.total)
+    assertEquals(total, summary.created + summary.updated + summary.skipped + summary.failed)
+  }
+
+  @Test
+  fun retryAfterTheFirstChunkFails_keepsEveryClientValidationError() {
+    val repo = signedInRepository()
+    var importCalls = 0
+    http.handler = { rec ->
+      when (rec.path) {
+        FakeHttp.IMPORT -> if (++importCalls == 1) throw IOException("connection reset") else chunkReply(rec)
+        else -> FakeHttp.principal()
+      }
+    }
+    val vm = importViewModel(repo)
+    vm.load("url\nhttps://example.com/a\n$loopRow\nhttps://example.com/b\n$loopRow")
+    assertEquals(2, vm.uiState.value.transformedResult!!.clientErrors.size)
+
+    vm.startImport()
+    vm.settle()
+    assertEquals(2, vm.uiState.value.remainingClientErrors.size)
+    vm.retryFailedImport()
+    vm.settle()
+
+    val result = vm.uiState.value.result!!
+    assertNull(vm.uiState.value.importError)
+    assertAddsUp(vm, total = 4)
+    assertEquals(2, result.summary.created)
+    assertEquals(2, result.summary.failed)
+    assertEquals(listOf(1, 3), result.errors.map { it.index })
+    assertEquals(listOf(0, 1, 2, 3), result.results.map { it.index })
+    assertTrue(vm.uiState.value.remainingClientErrors.isEmpty())
+  }
+
+  @Test
+  fun retriesAfterALaterChunkFails_keepTheClientValidationErrorsAfterIt() {
+    val repo = signedInRepository()
+    var importCalls = 0
+    http.handler = { rec ->
+      when (rec.path) {
+        // Chunk 1 succeeds; chunk 2 fails, then fails again on the first retry.
+        FakeHttp.IMPORT -> if (++importCalls in 2..3) throw IOException("connection reset") else chunkReply(rec)
+
+        else -> FakeHttp.principal()
+      }
+    }
+    val invalid = setOf(5, 230, 259)
+    val rows = (0 until 260).map { if (it in invalid) loopRow else "https://example.com/$it" }
+    val vm = importViewModel(repo)
+    vm.load("url\n" + rows.joinToString("\n"))
+    assertEquals(257, vm.uiState.value.readyLinkCount)
+
+    vm.startImport()
+    vm.settle()
+    var state = vm.uiState.value
+    assertEquals(
+      "the partial report holds the error before the failed chunk",
+      listOf(5),
+      state.result!!.errors.map {
+        it.index
+      },
+    )
+    assertEquals(listOf(230, 259), state.remainingClientErrors.map { it.index })
+    assertAddsUp(vm, total = 201)
+
+    vm.retryFailedImport()
+    vm.settle()
+    state = vm.uiState.value
+    assertNotNull("the first retry fails too", state.importError)
+    assertEquals(listOf(230, 259), state.remainingClientErrors.map { it.index })
+    assertEquals(listOf(5), state.result!!.errors.map { it.index })
+
+    vm.retryFailedImport()
+    vm.settle()
+    state = vm.uiState.value
+    assertNull(state.importError)
+    val result = state.result!!
+    assertAddsUp(vm, total = 260)
+    assertEquals(257, result.summary.created)
+    assertEquals(3, result.summary.failed)
+    assertEquals(invalid.sorted(), result.errors.map { it.index })
+    assertEquals((0 until 260).toList(), result.results.map { it.index })
+  }
+
+  @Test
+  fun cancelWhileSlugsAreAssigned_releasesTheDialog() {
+    val vm = importViewModel(signedInRepository())
+    vm.load(twoRowCsv)
+
+    vm.startImport()
+    assertTrue(vm.uiState.value.isImporting)
+    scheduler.runCurrent()
+    vm.cancelImport()
+    vm.settle()
+
+    val state = vm.uiState.value
+    assertFalse(state.isImporting)
+    assertEquals("Import cancelled.", state.importError)
+    assertTrue("the user can start again", state.canStartImport)
+    assertTrue(http.calls(FakeHttp.IMPORT).isEmpty())
+  }
+
   // --- resume after an automatic session end (§6.2 step 6, D23) ---
 
-  /** Leaves a [me.azraftaohid.redirect.domain.model.PendingImport] of 250 rows: chunk 1 done, chunk 2 hit a 401. */
-  private fun repositoryWithPendingImport(): Pair<RedirectRepository, List<String>> {
+  /** Leaves a [me.azraftaohid.redirect.domain.model.PendingImport] of [count] rows: chunk 1 done, chunk 2 hit a 401. */
+  private fun repositoryWithPendingImport(count: Int = 250): Pair<RedirectRepository, List<String>> {
     val repo = signedInRepository()
     var importCalls = 0
     http.handler = { rec ->
@@ -316,7 +427,9 @@ class ImportViewModelTest {
         else -> FakeHttp.principal()
       }
     }
-    val items = (0 until 250).map { ImportLinkInput(slug = "s%07d".format(it), targetUrl = "https://example.com/$it") }
+    val items = (0 until count).map {
+      ImportLinkInput(slug = "s%07d".format(it), targetUrl = "https://example.com/$it")
+    }
     val interrupted = runCatchingInterrupted { repo.importLinks(items, ImportConflictMode.SKIP) }
     assertNotNull(interrupted)
     assertFalse("the 401 ends the session", repo.session.value.isAuthenticated)
@@ -352,11 +465,17 @@ class ImportViewModelTest {
     scheduler.advanceUntilIdle()
     assertEquals("nothing resumes without the user", importsBefore, http.calls(FakeHttp.IMPORT).size)
     assertFalse(vm.uiState.value.isOpen)
+  }
 
-    // A sign-in to another server drops the record.
-    runBlocking { repo.signOut() }
+  @Test
+  fun signInToAnotherServer_dropsThePendingImport() {
+    val (repo, _) = repositoryWithPendingImport()
+    assertNotNull(repo.pendingImport.value)
+
     repo.signInAgain(baseUrl = "https://other.example.com")
     scheduler.advanceUntilIdle()
+
+    assertNull("only the sign-in to another server may drop it", repo.pendingImport.value)
     assertNull(importViewModel(repo).resumePrompt.value)
   }
 
@@ -384,6 +503,91 @@ class ImportViewModelTest {
     report.results.drop(200).forEach { assertEquals(ImportViewModel.INTERRUPTED_ATTEMPT_REASON, it.reason) }
     assertNull(repo.pendingImport.value)
     assertNull(vm.resumePrompt.value)
+  }
+
+  @Test
+  fun interruptedResumeAtItsFirstChunk_keepsThePendingImport_andRetryCompletesIt() {
+    val (repo, slugs) = repositoryWithPendingImport()
+    repo.signInAgain()
+    val vm = importViewModel(repo)
+    scheduler.advanceUntilIdle()
+    val before = repo.pendingImport.value!!
+    var importCalls = 0
+    http.handler = { rec ->
+      when (rec.path) {
+        FakeHttp.IMPORT -> if (++importCalls == 1) throw IOException("connection reset") else chunkReply(rec, "skipped")
+        else -> FakeHttp.principal()
+      }
+    }
+    val importsBefore = http.calls(FakeHttp.IMPORT).size
+
+    vm.resumePendingImport()
+    vm.settle()
+    var state = vm.uiState.value
+    assertTrue(state.isResume)
+    assertNotNull(state.importError)
+    assertEquals("nothing new was confirmed: the record is unchanged", before, repo.pendingImport.value)
+    assertEquals(ResumePrompt(processedCount = 200, totalCount = 250), vm.resumePrompt.value)
+    assertEquals(200, state.result!!.summary.total)
+
+    vm.resumePendingImport()
+    vm.settle()
+    state = vm.uiState.value
+    assertNull(state.importError)
+    val resent = http.calls(FakeHttp.IMPORT).drop(importsBefore).map(::sentSlugs)
+    assertEquals(listOf(slugs.subList(200, 250), slugs.subList(200, 250)), resent)
+    val report = state.result!!
+    assertEquals(250, report.summary.total)
+    assertEquals(200, report.summary.created)
+    assertEquals(50, report.summary.skipped)
+    report.results.drop(200).forEach { assertEquals(ImportViewModel.INTERRUPTED_ATTEMPT_REASON, it.reason) }
+    assertNull(repo.pendingImport.value)
+  }
+
+  @Test
+  fun interruptedResumeAfterAConfirmedChunk_advancesThePendingImport_andRetryCompletesIt() {
+    val (repo, slugs) = repositoryWithPendingImport(count = 450)
+    repo.signInAgain()
+    val vm = importViewModel(repo)
+    scheduler.advanceUntilIdle()
+    var importCalls = 0
+    http.handler = { rec ->
+      when (rec.path) {
+        FakeHttp.IMPORT -> if (++importCalls == 2) throw IOException("connection reset") else chunkReply(rec, "skipped")
+        else -> FakeHttp.principal()
+      }
+    }
+    val importsBefore = http.calls(FakeHttp.IMPORT).size
+
+    // Rows 200..399 are confirmed, then 400..449 fail.
+    vm.resumePendingImport()
+    vm.settle()
+    assertNotNull(vm.uiState.value.importError)
+    val advanced = repo.pendingImport.value!!
+    assertEquals(400, advanced.processedCount)
+    assertEquals(400 until 450, advanced.uncertainChunk)
+    assertEquals(400, advanced.partial.summary.total)
+    assertEquals(slugs.subList(0, 400), advanced.partial.results.map { it.slug })
+    assertEquals(ResumePrompt(processedCount = 400, totalCount = 450), vm.resumePrompt.value)
+    assertEquals(400, vm.uiState.value.result!!.summary.total)
+
+    vm.resumePendingImport()
+    vm.settle()
+    val resent = http.calls(FakeHttp.IMPORT).drop(importsBefore).map(::sentSlugs)
+    assertEquals(
+      "the retry starts at the new uncertain chunk",
+      listOf(slugs.subList(200, 400), slugs.subList(400, 450), slugs.subList(400, 450)),
+      resent,
+    )
+    val report = vm.uiState.value.result!!
+    assertNull(vm.uiState.value.importError)
+    assertEquals(450, report.summary.total)
+    assertEquals(200, report.summary.created)
+    assertEquals(250, report.summary.skipped)
+    assertEquals(slugs, report.results.map { it.slug })
+    // Both resumes' uncertain chunks stay marked: rows 200..449 were created by the interrupted attempts.
+    report.results.drop(200).forEach { assertEquals(ImportViewModel.INTERRUPTED_ATTEMPT_REASON, it.reason) }
+    assertNull(repo.pendingImport.value)
   }
 
   @Test

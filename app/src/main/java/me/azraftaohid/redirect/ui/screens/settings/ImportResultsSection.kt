@@ -112,6 +112,19 @@ fun ImportResultsSection(
       }
     }
 
+    val skippedRows = result.results.filter { it.status == "skipped" }
+    val existingSlugs = skippedRows.filter {
+      it.reason == "slug_exists"
+    }.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
+    val dupBatchSlugs = skippedRows.filter {
+      it.reason == "duplicate_in_batch"
+    }.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
+    // Rows an interrupted attempt of this import already created: not pre-existing links (§6.2 step 4).
+    val interruptedRows = skippedRows.filter { it.reason == ImportViewModel.INTERRUPTED_ATTEMPT_REASON }
+    val interruptedSlugs = interruptedRows.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
+    val fallbackSkipped = if (skippedRows.isEmpty()) result.skippedSlugs else emptyList()
+    val skippedCount = (result.summary.skipped - interruptedRows.size).coerceAtLeast(0)
+
     if (isWideLayout) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -119,7 +132,7 @@ fun ImportResultsSection(
       ) {
         ImportStatTile("Created", result.summary.created, semantic.successBg, semantic.successText, Modifier.weight(1f))
         ImportStatTile("Updated", result.summary.updated, semantic.neutralBg, semantic.neutralText, Modifier.weight(1f))
-        ImportStatTile("Skipped", result.summary.skipped, semantic.warningBg, semantic.warningText, Modifier.weight(1f))
+        ImportStatTile("Skipped", skippedCount, semantic.warningBg, semantic.warningText, Modifier.weight(1f))
         ImportStatTile("Failed", result.summary.failed, semantic.dangerBg, semantic.dangerText, Modifier.weight(1f))
       }
     } else {
@@ -149,7 +162,7 @@ fun ImportResultsSection(
         ) {
           ImportStatTile(
             "Skipped",
-            result.summary.skipped,
+            skippedCount,
             semantic.warningBg,
             semantic.warningText,
             Modifier.weight(1f),
@@ -159,27 +172,41 @@ fun ImportResultsSection(
       }
     }
 
-    val skippedRows = result.results.filter { it.status == "skipped" }
-    val existingSlugs = skippedRows.filter {
-      it.reason == "slug_exists"
-    }.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
-    val dupBatchSlugs = skippedRows.filter {
-      it.reason == "duplicate_in_batch"
-    }.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
-    // Rows an interrupted attempt of this import already created: not pre-existing links (§6.2 step 4).
-    val interruptedSlugs = skippedRows.filter {
-      it.reason == ImportViewModel.INTERRUPTED_ATTEMPT_REASON
-    }.mapNotNull { it.slug?.takeIf(String::isNotBlank) }
-    val fallbackSkipped = if (skippedRows.isEmpty()) result.skippedSlugs else emptyList()
-
-    if (interruptedSlugs.isNotEmpty()) {
-      Text(
-        text = "Already imported (interrupted attempt) (${interruptedSlugs.size}): ${interruptedSlugs.joinToString(
-          ", ",
-        )}",
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-        modifier = Modifier.testTag("import_interrupted_attempt_slugs"),
-      )
+    if (interruptedRows.isNotEmpty()) {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = semantic.neutralBg),
+        border = BorderStroke(1.dp, semantic.neutralBorder),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("import_interrupted_attempt_slugs"),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "Already Imported (${interruptedRows.size})",
+            style = MaterialTheme.typography.titleSmall,
+            color = semantic.neutralText,
+          )
+          Text(
+            text = "The interrupted attempt created these links before it stopped, so the retry found them on " +
+              "the server. They are not counted as skipped.",
+            style = MaterialTheme.typography.bodySmall,
+            color = semantic.neutralText,
+          )
+          if (interruptedSlugs.isNotEmpty()) {
+            val shown = interruptedSlugs.take(MAX_LISTED_SLUGS).joinToString(", ")
+            val more = interruptedSlugs.size - MAX_LISTED_SLUGS
+            Text(
+              text = if (more > 0) "$shown …and $more more" else shown,
+              style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+              color = semantic.neutralText,
+            )
+          }
+        }
+      }
     }
 
     if (existingSlugs.isNotEmpty() || dupBatchSlugs.isNotEmpty() || fallbackSkipped.isNotEmpty()) {
@@ -364,3 +391,4 @@ private fun resultStatusLabel(row: ImportRowResult): String = when {
 }
 
 private const val MAX_RESULT_ROWS = 200
+private const val MAX_LISTED_SLUGS = 25

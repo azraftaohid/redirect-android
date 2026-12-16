@@ -2,6 +2,7 @@ package me.azraftaohid.redirect.ui.screens.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +34,7 @@ import me.azraftaohid.redirect.domain.importer.TransformMappedRowsResult
 import me.azraftaohid.redirect.domain.importer.ValidTransformedImportItem
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
 import me.azraftaohid.redirect.domain.model.ImportInterruptedException
+import me.azraftaohid.redirect.domain.model.ImportLinkInput
 import me.azraftaohid.redirect.domain.model.ImportLinksResponse
 import me.azraftaohid.redirect.domain.model.ImportRowError
 import me.azraftaohid.redirect.domain.model.ImportRowResult
@@ -101,6 +103,12 @@ data class ImportDialogState(
    * source for the first run and every retry, so a retry never sends fresh slugs (§6.2).
    */
   val uploadItems: List<ValidTransformedImportItem> = emptyList(),
+  /**
+   * Client validation failures for rows after the last confirmed chunk of an interrupted run: not yet in [result],
+   * merged by the retry that sends [remainingRetryItems], so `summary` still adds up to every source row.
+   */
+  val remainingClientErrors: List<ImportRowError> = emptyList(),
+  val remainingClientFailedResults: List<ImportRowResult> = emptyList(),
 ) {
   val isUsingMappingUi: Boolean
     get() = sourceFormat == ImportSourceFormat.CSV ||
@@ -167,6 +175,13 @@ class ImportViewModel(
 
   /** Original row indices that were in flight when the last attempt was interrupted (§6.2 step 4). */
   private var uncertainRows: Set<Int> = emptySet()
+
+  /**
+   * Every uncertain chunk of the [PendingImport] whose items are [resumeItems], across interrupted resumes, so rows
+   * an earlier attempt created keep reading as "already imported" once a later resume has confirmed them.
+   */
+  private var resumeItems: List<ImportLinkInput>? = null
+  private var resumeUncertainRows: Set<Int> = emptySet()
 
   private val serverBaseUrl: String get() = repository.session.value.config.baseUrl
 
@@ -319,7 +334,12 @@ class ImportViewModel(
   /** The Month/Day/Year vs Day/Month/Year toggle (§6.1): re-runs the transform off the main thread. */
   fun setSlashDateOrder(order: SlashDateOrder) {
     val imp = _uiState.value
-    if (imp.isImporting || (imp.slashDateOrder == order && chosenSlashDateOrder == order)) return
+    if (imp.isImporting) return
+    if (imp.slashDateOrder == order && !imp.isTransforming) {
+      // Already applied: pin it so later edits keep it, without a redundant transform.
+      chosenSlashDateOrder = order
+      return
+    }
     chosenSlashDateOrder = order
     val serverBase = serverBaseUrl
     transformInBackground(immediate = { it.copy(slashDateOrder = order).cleared() }) { snap ->
@@ -333,35 +353,44 @@ class ImportViewModel(
     val activeTransform = imp.activeTransformResult ?: return
 
     // Assign slugs once per transform: starting again after an interruption re-sends the same slugs.
-    val uploadItems = if (uploadItemsSource === activeTransform && imp.uploadItems.isNotEmpty()) {
-      imp.uploadItems
-    } else {
-      uncertainRows = emptySet()
-      assignClientSlugs(activeTransform.validItems)
-    }
-    uploadItemsSource = activeTransform
-    _uiState.update { it.copy(uploadItems = uploadItems) }
+    val reuseSlugs = uploadItemsSource === activeTransform && imp.uploadItems.isNotEmpty()
+    if (!reuseSlugs) uncertainRows = emptySet()
+    // Blocks a second tap at once; slug assignment then runs on the transform dispatcher.
+    markImportStarted(totalCount = activeTransform.validItems.size)
 
-    executeImportItems(
-      itemsToSubmit = uploadItems,
-      clientErrors = activeTransform.clientErrors,
-      clientFailedResults = activeTransform.clientFailedResults,
-      totalRows = imp.totalSourceRowCount,
-      priorResult = null,
-    )
+    launchImport {
+      val uploadItems = if (reuseSlugs) {
+        imp.uploadItems
+      } else {
+        withContext(transformDispatcher) { assignClientSlugs(activeTransform.validItems) }
+      }
+      uploadItemsSource = activeTransform
+      _uiState.update { it.copy(uploadItems = uploadItems) }
+
+      runImportItems(
+        itemsToSubmit = uploadItems,
+        clientErrors = activeTransform.clientErrors,
+        clientFailedResults = activeTransform.clientFailedResults,
+        totalRows = imp.totalSourceRowCount,
+        priorResult = null,
+      )
+    }
   }
 
   fun retryFailedImport() {
     val imp = _uiState.value
     if (imp.isImporting || imp.remainingRetryItems.isEmpty()) return
+    markImportStarted(totalCount = imp.remainingRetryItems.size)
 
-    executeImportItems(
-      itemsToSubmit = imp.remainingRetryItems,
-      clientErrors = emptyList(),
-      clientFailedResults = emptyList(),
-      totalRows = imp.totalSourceRowCount,
-      priorResult = imp.result,
-    )
+    launchImport {
+      runImportItems(
+        itemsToSubmit = imp.remainingRetryItems,
+        clientErrors = imp.remainingClientErrors,
+        clientFailedResults = imp.remainingClientFailedResults,
+        totalRows = imp.totalSourceRowCount,
+        priorResult = imp.result,
+      )
+    }
   }
 
   fun cancelImport() {
@@ -375,7 +404,9 @@ class ImportViewModel(
   fun resumePendingImport() {
     if (_uiState.value.isImporting || resumePrompt.value == null) return
     val pending = repository.pendingImport.value ?: return
-    val pendingUncertain = pending.uncertainChunk.toSet()
+    // An earlier, interrupted resume of the same record left its uncertain chunks marked too.
+    val carried = if (resumeItems === pending.items) resumeUncertainRows else emptySet()
+    val pendingUncertain = carried + pending.uncertainChunk
     resetTo(
       ImportDialogState(
         isOpen = true,
@@ -387,11 +418,14 @@ class ImportViewModel(
         totalCount = pending.items.size,
       ),
     )
-    activeImportJob = viewModelScope.launch {
+    resumeItems = pending.items
+    resumeUncertainRows = pendingUncertain
+    launchImport {
       val report = try {
         repository.resumePendingImport(onProgress = ::onImportProgress)
       } catch (e: ImportInterruptedException) {
-        // The record stays (unless a new session end replaced it), so Resume can be tried again.
+        // The record stays, with any newly confirmed chunks (unless a new session end replaced it), so Resume
+        // can be tried again.
         _uiState.update {
           it.copy(
             isImporting = false,
@@ -399,8 +433,10 @@ class ImportViewModel(
             result = e.partial.takeIf { p -> p.results.isNotEmpty() }?.markInterruptedAttemptRows(pendingUncertain),
           )
         }
-        return@launch
+        return@launchImport
       }
+      resumeItems = null
+      resumeUncertainRows = emptySet()
       _uiState.update {
         it.copy(isImporting = false, importError = null, result = report.markInterruptedAttemptRows(pendingUncertain))
       }
@@ -416,7 +452,32 @@ class ImportViewModel(
     _uiState.update { it.copy(processedCount = processed, totalCount = total) }
   }
 
-  private fun executeImportItems(
+  /** Set before the job is launched, so a second tap is blocked at once. The run's outcome replaces the rest. */
+  private fun markImportStarted(totalCount: Int) {
+    _uiState.update { it.copy(isImporting = true, processedCount = 0, totalCount = totalCount, importError = null) }
+  }
+
+  /**
+   * Runs [block] as the [activeImportJob]. The repository reports a cancelled upload as an interruption; a job
+   * cancelled before it reached the repository (even before it started) still releases the dialog here.
+   */
+  private fun launchImport(block: suspend () -> Unit) {
+    activeImportJob?.cancel()
+    val job = viewModelScope.launch { block() }
+    activeImportJob = job
+    job.invokeOnCompletion { cause ->
+      if (cause is CancellationException && activeImportJob === job) {
+        _uiState.update { if (it.isImporting) it.copy(isImporting = false, importError = IMPORT_CANCELLED) else it }
+      }
+    }
+  }
+
+  /**
+   * Uploads [itemsToSubmit] and merges the [clientErrors] for the same rows into the report. On an interruption,
+   * the report covers only the rows up to the last confirmed chunk; the rest of [clientErrors] waits in
+   * [ImportDialogState.remainingClientErrors] for the retry.
+   */
+  private suspend fun runImportItems(
     itemsToSubmit: List<ValidTransformedImportItem>,
     clientErrors: List<ImportRowError>,
     clientFailedResults: List<ImportRowResult>,
@@ -428,79 +489,77 @@ class ImportViewModel(
     val validIndexMap = itemsToSubmit.map { it.originalIndex }
     val previouslyUncertain = uncertainRows
 
-    activeImportJob?.cancel()
-    activeImportJob = viewModelScope.launch {
+    try {
+      val serverResult = repository.importLinks(
+        items = links,
+        onConflict = conflictMode,
+        onProgress = ::onImportProgress,
+      )
+      val mergedCurrent = DynamicImporter.mergeClientAndServerImportReport(
+        serverReport = serverResult,
+        validIndexMap = validIndexMap,
+        clientErrors = clientErrors,
+        clientFailedResults = clientFailedResults,
+        totalRows = if (priorResult == null) totalRows else serverResult.summary.total + clientErrors.size,
+      ).markInterruptedAttemptRows(previouslyUncertain)
+      val finalReport = if (priorResult != null) {
+        combineImportReports(priorResult, mergedCurrent, totalRows)
+      } else {
+        mergedCurrent
+      }
+      uncertainRows = emptySet()
       _uiState.update {
         it.copy(
-          isImporting = true,
-          processedCount = 0,
-          totalCount = links.size,
+          isImporting = false,
+          result = finalReport,
           importError = null,
           remainingRetryItems = emptyList(),
+          remainingClientErrors = emptyList(),
+          remainingClientFailedResults = emptyList(),
         )
       }
-      try {
-        val serverResult = repository.importLinks(
-          items = links,
-          onConflict = conflictMode,
-          onProgress = ::onImportProgress,
-        )
-        val mergedCurrent = DynamicImporter.mergeClientAndServerImportReport(
-          serverReport = serverResult,
+    } catch (e: ImportInterruptedException) {
+      // Re-send from the uncertain chunk with the same slugs (idempotent, §6.2).
+      val processedValid = e.uncertainChunk.first
+      val remaining = itemsToSubmit.drop(processedValid)
+      uncertainRows = e.uncertainChunk.mapNotNullTo(HashSet()) { validIndexMap.getOrNull(it) }
+      // The original index of the last confirmed row: client errors up to it belong in this report.
+      val lastOriginalIdx = if (processedValid > 0) {
+        validIndexMap.getOrNull(processedValid - 1) ?: Int.MAX_VALUE
+      } else {
+        -1
+      }
+      val partialReport = if (processedValid > 0 || clientErrors.isNotEmpty() || priorResult != null) {
+        val scopedErrors = clientErrors.filter { it.index <= lastOriginalIdx }
+        val scopedFailed = clientFailedResults.filter { it.index <= lastOriginalIdx }
+        val mergedPartial = DynamicImporter.mergeClientAndServerImportReport(
+          serverReport = e.partial,
           validIndexMap = validIndexMap,
-          clientErrors = clientErrors,
-          clientFailedResults = clientFailedResults,
-          totalRows = if (priorResult == null) totalRows else serverResult.summary.total,
+          clientErrors = scopedErrors,
+          clientFailedResults = scopedFailed,
+          totalRows = processedValid + scopedErrors.size,
         ).markInterruptedAttemptRows(previouslyUncertain)
-        val finalReport = if (priorResult != null) {
-          combineImportReports(priorResult, mergedCurrent, totalRows)
-        } else {
-          mergedCurrent
-        }
-        uncertainRows = emptySet()
-        _uiState.update {
-          it.copy(isImporting = false, result = finalReport, importError = null, remainingRetryItems = emptyList())
-        }
-      } catch (e: ImportInterruptedException) {
-        // Re-send from the uncertain chunk with the same slugs (idempotent, §6.2).
-        val processedValid = e.uncertainChunk.first
-        val remaining = itemsToSubmit.drop(processedValid)
-        uncertainRows = e.uncertainChunk.mapNotNullTo(HashSet()) { validIndexMap.getOrNull(it) }
-        val partialReport = if (processedValid > 0 || clientErrors.isNotEmpty() || priorResult != null) {
-          val lastOriginalIdx = if (processedValid > 0) {
-            validIndexMap.getOrNull(processedValid - 1) ?: Int.MAX_VALUE
-          } else {
-            -1
-          }
-          val scopedErrors = clientErrors.filter { it.index <= lastOriginalIdx }
-          val scopedFailed = clientFailedResults.filter { it.index <= lastOriginalIdx }
-          val mergedPartial = DynamicImporter.mergeClientAndServerImportReport(
-            serverReport = e.partial,
-            validIndexMap = validIndexMap,
-            clientErrors = scopedErrors,
-            clientFailedResults = scopedFailed,
-            totalRows = processedValid + scopedErrors.size,
-          ).markInterruptedAttemptRows(previouslyUncertain)
-          if (priorResult != null) {
-            combineImportReports(
-              a = priorResult,
-              b = mergedPartial,
-              totalRows = priorResult.summary.total + mergedPartial.summary.total,
-            )
-          } else {
-            mergedPartial
-          }
-        } else {
-          null
-        }
-        _uiState.update {
-          it.copy(
-            isImporting = false,
-            importError = e.message,
-            result = partialReport,
-            remainingRetryItems = remaining,
+        if (priorResult != null) {
+          combineImportReports(
+            a = priorResult,
+            b = mergedPartial,
+            totalRows = priorResult.summary.total + mergedPartial.summary.total,
           )
+        } else {
+          mergedPartial
         }
+      } else {
+        null
+      }
+      _uiState.update {
+        it.copy(
+          isImporting = false,
+          importError = e.message,
+          result = partialReport,
+          remainingRetryItems = remaining,
+          remainingClientErrors = clientErrors.filter { err -> err.index > lastOriginalIdx },
+          remainingClientFailedResults = clientFailedResults.filter { row -> row.index > lastOriginalIdx },
+        )
       }
     }
   }
@@ -533,7 +592,13 @@ class ImportViewModel(
   }
 
   /** An edited mapping invalidates the previous report and retry list. */
-  private fun ImportDialogState.cleared() = copy(result = null, importError = null, remainingRetryItems = emptyList())
+  private fun ImportDialogState.cleared() = copy(
+    result = null,
+    importError = null,
+    remainingRetryItems = emptyList(),
+    remainingClientErrors = emptyList(),
+    remainingClientFailedResults = emptyList(),
+  )
 
   private data class MappingBundle(
     val sourceFields: List<String>,
@@ -550,6 +615,7 @@ class ImportViewModel(
     const val INTERRUPTED_ATTEMPT_REASON = "interrupted_attempt"
 
     private const val DEFAULT_FILE_NAME = "import.json"
+    private const val IMPORT_CANCELLED = "Import cancelled."
     private const val CONSTANT_DEBOUNCE_MS = 220L
 
     private val jsonParser = Json {
@@ -622,13 +688,25 @@ class ImportViewModel(
      */
     private fun ImportDialogState.retransformed(serverBase: String, chosenOrder: SlashDateOrder?): ImportDialogState {
       if (fieldMapping.isEmpty()) return this
-      val dateValues = DynamicImporter.mappedTimestampValues(rawRows, fieldMapping)
-      val parts = dateValues.mapNotNull(CsvAndTimestampParser::ambiguousSlashDateParts)
-      val detected = CsvAndTimestampParser.detectSlashDateOrder(dateValues)
+      // One pass over the date values; the order follows the rule of CsvAndTimestampParser.detectSlashDateOrder.
+      var anyAmbiguous = false
+      var firstOver12 = false
+      var secondOver12 = false
+      for (value in DynamicImporter.mappedTimestampValues(rawRows, fieldMapping)) {
+        val (first, second) = CsvAndTimestampParser.ambiguousSlashDateParts(value) ?: continue
+        anyAmbiguous = true
+        if (first > 12) firstOver12 = true
+        if (second > 12) secondOver12 = true
+      }
+      val detected = when {
+        firstOver12 && secondOver12 -> null
+        firstOver12 -> SlashDateOrder.DAY_FIRST
+        else -> SlashDateOrder.MONTH_FIRST
+      }
       val detection = when {
-        parts.isEmpty() -> SlashDateDetection.NONE
+        !anyAmbiguous -> SlashDateDetection.NONE
         detected == null -> SlashDateDetection.CONFLICTING
-        parts.any { (first, second) -> first > 12 || second > 12 } -> SlashDateDetection.DETECTED
+        firstOver12 || secondOver12 -> SlashDateDetection.DETECTED
         else -> SlashDateDetection.NOT_DETECTED
       }
       val order = chosenOrder ?: detected ?: SlashDateOrder.MONTH_FIRST

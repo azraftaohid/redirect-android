@@ -505,14 +505,28 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
   suspend fun resumePendingImport(onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> }): ImportLinksResponse {
     val pending = checkNotNull(_pendingImport.value) { "No interrupted import to resume." }
     check(pending.baseUrl == _session.value.config.baseUrl) { "The interrupted import belongs to another server." }
-    val report = runImport(
-      baseUrl = pending.baseUrl,
-      items = pending.items,
-      onConflict = pending.onConflict,
-      startIndex = pending.uncertainChunk.first,
-      initial = pending.partial,
-      onProgress = onProgress,
-    )
+    val report = try {
+      runImport(
+        baseUrl = pending.baseUrl,
+        items = pending.items,
+        onConflict = pending.onConflict,
+        startIndex = pending.uncertainChunk.first,
+        initial = pending.partial,
+        onProgress = onProgress,
+      )
+    } catch (e: ImportInterruptedException) {
+      // A session end has already replaced the record (beforeSessionEnd). Otherwise keep the chunks this attempt
+      // confirmed, so the next Resume starts from the new uncertain chunk instead of re-sending them.
+      val unchanged = _pendingImport.value === pending
+      if (unchanged && _session.value.isAuthenticated && e.processedCount > pending.processedCount) {
+        _pendingImport.value = pending.copy(
+          processedCount = e.processedCount,
+          uncertainChunk = e.uncertainChunk,
+          partial = e.partial,
+        )
+      }
+      throw e
+    }
     _pendingImport.value = null
     return report
   }

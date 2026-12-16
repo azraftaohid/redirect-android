@@ -5,6 +5,8 @@ import android.database.Cursor
 import android.net.Uri
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
@@ -56,11 +58,13 @@ class ContentResolverDocumentStore(context: Context) : DocumentStore {
       if (idx >= 0 && cursor.moveToFirst()) read(cursor, idx) else null
     }
 
-  private fun readBounded(input: InputStream, maxBytes: Long): ByteArrayOutputStream {
+  /** Checks for cancellation between reads, so a slow provider stream stops promptly when the caller is cancelled. */
+  private suspend fun readBounded(input: InputStream, maxBytes: Long): ByteArrayOutputStream {
     val out = ByteArrayOutputStream()
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
     var total = 0L
     while (true) {
+      currentCoroutineContext().ensureActive()
       val read = input.read(buffer)
       if (read < 0) return out
       total += read
@@ -71,7 +75,7 @@ class ContentResolverDocumentStore(context: Context) : DocumentStore {
 
   private fun tooLarge(maxBytes: Long) = IOException("The file is larger than ${maxBytes / (1024 * 1024)} MB.")
 
-  private suspend fun <T> io(block: () -> T): Result<T> = withContext(Dispatchers.IO) {
+  private suspend fun <T> io(block: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {
     try {
       Result.success(block())
     } catch (e: IOException) {

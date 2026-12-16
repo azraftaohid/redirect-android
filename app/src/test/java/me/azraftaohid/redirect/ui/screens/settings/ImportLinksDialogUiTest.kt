@@ -19,6 +19,9 @@ import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.domain.importer.CsvDelimiterOption
+import me.azraftaohid.redirect.domain.model.ImportLinksResponse
+import me.azraftaohid.redirect.domain.model.ImportRowResult
+import me.azraftaohid.redirect.domain.model.ImportSummary
 import me.azraftaohid.redirect.testing.FakeDocumentStore
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
 import me.azraftaohid.redirect.ui.theme.RedirectTheme
@@ -75,6 +78,40 @@ class ImportLinksDialogUiTest {
     }
     composeRule.waitForIdle()
   }
+
+  private fun setResumeDialog(state: ImportDialogState, onRetryResume: () -> Unit) {
+    composeRule.setContent {
+      RedirectTheme {
+        ImportLinksDialog(
+          state = state,
+          onDismiss = {},
+          onConflictModeChange = {},
+          onFilePick = {},
+          onToggleCustomizeV1 = {},
+          onSelectJsonArrayPath = {},
+          onCsvOptionsChange = { _, _ -> },
+          onFieldModeChange = { _, _ -> },
+          onSourceFieldChange = { _, _ -> },
+          onConstantChange = { _, _ -> },
+          onStartImport = {},
+          onRetryResume = onRetryResume,
+        )
+      }
+    }
+    composeRule.waitForIdle()
+  }
+
+  private val failedResume = ImportDialogState(
+    isOpen = true,
+    isResume = true,
+    fileName = "Interrupted import",
+    processedCount = 200,
+    totalCount = 250,
+    importError = "connection reset",
+  )
+
+  private fun skippedRow(index: Int, reason: String) =
+    ImportRowResult(index = index, slug = "s$index", status = "skipped", reason = reason)
 
   private fun stateIs(value: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, value)
 
@@ -157,6 +194,54 @@ class ImportLinksDialogUiTest {
     composeRule.onNodeWithTag("mapping_optional_toggle").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("import_converted_preview").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("import_start_button").assertIsDisplayed()
+  }
+
+  @Test
+  fun failedResumeWithoutAReport_offersRetryResumeAndClose_notStartImport() {
+    var retries = 0
+    setResumeDialog(failedResume) { retries++ }
+
+    composeRule.onNodeWithText("Resuming the interrupted import with the same slugs.").assertDoesNotExist()
+    composeRule.onNodeWithText("The import stopped again after 200 of 250 links", substring = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("import_start_button").assertDoesNotExist()
+    composeRule.onNodeWithText("0 links ready").assertDoesNotExist()
+    composeRule.onNodeWithTag("import_resume_close_button").assertIsDisplayed()
+    composeRule.assertActionableNodesLabeled()
+    composeRule.onNodeWithTag("import_retry_resume_button").assertIsDisplayed().performClick()
+    assertEquals(1, retries)
+  }
+
+  @Test
+  fun failedResumeWithAPartialReport_offersRetryResume() {
+    var retries = 0
+    val partial = ImportLinksResponse(
+      summary = ImportSummary(total = 200, created = 200),
+      results = (0 until 200).map { ImportRowResult(index = it, slug = "s$it", status = "created") },
+    )
+    setResumeDialog(failedResume.copy(result = partial)) { retries++ }
+
+    composeRule.onNodeWithText("Import Interrupted").assertIsDisplayed()
+    composeRule.onNodeWithText("Import Another").assertDoesNotExist()
+    composeRule.assertActionableNodesLabeled()
+    composeRule.onNodeWithTag("import_retry_resume_button").assertIsDisplayed().performClick()
+    assertEquals(1, retries)
+  }
+
+  @Test
+  fun interruptedAttemptRows_areNotCountedAsSkipped_andTheirListIsCapped() {
+    val interrupted = (0 until 30).map { skippedRow(it, ImportViewModel.INTERRUPTED_ATTEMPT_REASON) }
+    val existing = listOf(skippedRow(30, "slug_exists"), skippedRow(31, "slug_exists"))
+    val report = ImportLinksResponse(
+      summary = ImportSummary(total = 32, skipped = 32),
+      results = interrupted + existing,
+    )
+    setDialog(ImportDialogState(isOpen = true, fileName = "links.csv", result = report))
+
+    composeRule.onNodeWithText("2").assertIsDisplayed()
+    composeRule.onNodeWithText("32").assertDoesNotExist()
+    composeRule.onNodeWithTag("import_interrupted_attempt_slugs").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("Already Imported (30)").assertIsDisplayed()
+    composeRule.onNodeWithText("…and 5 more", substring = true).assertIsDisplayed()
   }
 
   private fun awaitImportIdle(vm: ImportViewModel) {

@@ -96,6 +96,7 @@ fun ImportLinksDialog(
   onCancelImport: () -> Unit = {},
   onRetryFailedRows: () -> Unit = {},
   onSlashDateOrderChange: (SlashDateOrder) -> Unit = {},
+  onRetryResume: () -> Unit = {},
 ) {
   val semantic = LocalSemanticColors.current
 
@@ -252,7 +253,12 @@ fun ImportLinksDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
               ) {
                 Text(
-                  text = "Resuming the interrupted import with the same slugs.",
+                  text = if (state.isImporting) {
+                    "Resuming the interrupted import with the same slugs."
+                  } else {
+                    "The import stopped again after ${state.processedCount} of ${state.totalCount} links. " +
+                      "Retry to continue with the same slugs, or close and resume later from Settings."
+                  },
                   style = MaterialTheme.typography.bodyMedium,
                 )
                 StatusAndErrorsBanners(state = state, onRetryFailedRows = onRetryFailedRows)
@@ -427,6 +433,35 @@ fun ImportLinksDialog(
                     modifier = Modifier.testTag("import_cancel_button"),
                   ) {
                     Text(stringResource(R.string.links_cancel))
+                  }
+                }
+              } else if (state.isResume && (state.result == null || state.importError != null)) {
+                // A failed resume: no file to start from, only Retry Resume (the record is kept) or Close.
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                      .weight(1f)
+                      .heightIn(min = 48.dp)
+                      .testTag("import_resume_close_button"),
+                  ) {
+                    Text("Close")
+                  }
+                  if (state.importError != null) {
+                    Button(
+                      onClick = onRetryResume,
+                      modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("import_retry_resume_button"),
+                    ) {
+                      Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                      Spacer(Modifier.width(8.dp))
+                      Text("Retry Resume")
+                    }
                   }
                 }
               } else if (state.result != null) {
