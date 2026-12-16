@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -112,6 +114,9 @@ fun SettingsScreen(
   val principalKind = session.principal?.kind
   val canManageTokens = SettingsViewModel.canManageTokens(principalKind)
   val isEnvKeySession = principalKind == "env"
+
+  // Tokens load only once Settings is shown, never on launch or share (E1).
+  LaunchedEffect(Unit) { viewModel.onScreenEntered() }
 
   LaunchedEffect(viewModel) {
     viewModel.events.collect { event ->
@@ -376,31 +381,45 @@ fun SettingsScreen(
                 }
               }
             } else {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
+              val createButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                 Button(
                   onClick = { viewModel.openCreateToken() },
-                  modifier = Modifier
-                    .weight(1f)
+                  modifier = buttonModifier
                     .heightIn(min = 48.dp)
                     .testTag("settings_create_token_button"),
                 ) {
                   Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text(stringResource(R.string.settings_create_token), maxLines = 1)
+                  Text(stringResource(R.string.settings_create_token))
                 }
+              }
+              val rotateButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                 OutlinedButton(
                   onClick = { viewModel.requestRotateInitial() },
-                  modifier = Modifier
-                    .weight(1f)
+                  modifier = buttonModifier
                     .heightIn(min = 48.dp)
                     .testTag("settings_rotate_initial_button"),
                 ) {
                   Icon(Icons.Filled.Autorenew, contentDescription = null, modifier = Modifier.size(18.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text(stringResource(R.string.settings_rotate_initial), maxLines = 1)
+                  Text(stringResource(R.string.settings_rotate_initial))
+                }
+              }
+              if (LocalConfiguration.current.fontScale >= 1.5f) {
+                Column(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  createButton(Modifier.fillMaxWidth())
+                  rotateButton(Modifier.fillMaxWidth())
+                }
+              } else {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  createButton(Modifier.weight(1f))
+                  rotateButton(Modifier.weight(1f))
                 }
               }
             }
@@ -441,10 +460,7 @@ fun SettingsScreen(
                     color = semantic.warningText,
                     modifier = Modifier.weight(1f),
                   )
-                  IconButton(
-                    onClick = { viewModel.dismissTokensBanner() },
-                    modifier = Modifier.size(36.dp),
-                  ) {
+                  IconButton(onClick = { viewModel.dismissTokensBanner() }) {
                     Icon(
                       imageVector = Icons.Filled.Close,
                       contentDescription = "Dismiss notice",
@@ -723,7 +739,7 @@ fun SettingsScreen(
       },
       confirmButton = {
         Button(
-          onClick = { viewModel.confirmRevoke(session.principal?.id) },
+          onClick = { viewModel.confirmRevoke() },
           enabled = !uiState.isRevoking,
           colors = ButtonDefaults.buttonColors(
             containerColor = semantic.dangerText,
@@ -903,7 +919,10 @@ private fun CreateTokenDialog(
         )
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text("Expiration", style = MaterialTheme.typography.labelLarge)
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
             listOf(null to "Never", 7 to "7d", 30 to "30d", 90 to "90d").forEach { (days, label) ->
               FilterChip(
                 selected = expiryOption == days,

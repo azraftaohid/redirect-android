@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonElement
@@ -184,18 +185,28 @@ fun ImportFieldMappingCard(
           }
 
           if (isCoreAutoMappedCleanly) {
-            TextButton(
-              onClick = { isCoreExpanded = !isCoreExpanded },
-              enabled = !isImporting,
-              modifier = Modifier.testTag("mapping_core_edit_button"),
+            // A visual cue only: the whole row is the single click target, so TalkBack has one focus stop.
+            val cueColor = if (isImporting) {
+              MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            } else {
+              MaterialTheme.colorScheme.primary
+            }
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
             ) {
               Icon(
                 imageVector = if (isCoreExpanded) Icons.Filled.ExpandLess else Icons.Filled.Edit,
                 contentDescription = null,
+                tint = cueColor,
                 modifier = Modifier.size(16.dp),
               )
               Spacer(Modifier.width(4.dp))
-              Text(if (isCoreExpanded) "Collapse" else "Edit")
+              Text(
+                text = if (isCoreExpanded) "Collapse" else "Edit",
+                style = MaterialTheme.typography.labelLarge,
+                color = cueColor,
+              )
             }
           }
         }
@@ -546,7 +557,7 @@ private fun FieldMappingItem(
           enabled = enabled,
           modifier = Modifier.testTag("mapping_mode_${field.key}_$tagSuffix"),
         ) {
-          Text(label, maxLines = 1)
+          Text(label, textAlign = TextAlign.Center)
         }
       }
     }
@@ -669,7 +680,7 @@ private fun FieldMappingItem(
                   shape = SegmentedButtonDefaults.itemShape(index = idx, count = boolOpts.size),
                   enabled = enabled,
                 ) {
-                  Text(lbl, maxLines = 1)
+                  Text(lbl, textAlign = TextAlign.Center)
                 }
               }
             }

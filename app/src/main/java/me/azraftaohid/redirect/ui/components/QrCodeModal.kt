@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -118,14 +120,11 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           textAlign = TextAlign.Center,
         )
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        val saveButton: @Composable (Modifier) -> Unit = { buttonModifier ->
           OutlinedButton(
             onClick = { saveLauncher.launch("qr-${link.slug}.png") },
-            modifier = Modifier
-              .weight(1f)
+            modifier = buttonModifier
+              .heightIn(min = 48.dp)
               .testTag("qr_save_png_button"),
           ) {
             Icon(
@@ -136,9 +135,10 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
             Text(
               text = stringResource(R.string.qr_save_png),
               modifier = Modifier.padding(start = 6.dp),
-              maxLines = 1,
             )
           }
+        }
+        val shareButton: @Composable (Modifier) -> Unit = { buttonModifier ->
           Button(
             onClick = {
               scope.launch {
@@ -158,8 +158,8 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
                 )
               }
             },
-            modifier = Modifier
-              .weight(1f)
+            modifier = buttonModifier
+              .heightIn(min = 48.dp)
               .testTag("qr_share_button"),
           ) {
             Icon(
@@ -170,8 +170,24 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
             Text(
               text = stringResource(R.string.qr_share_image),
               modifier = Modifier.padding(start = 6.dp),
-              maxLines = 1,
             )
+          }
+        }
+        if (LocalConfiguration.current.fontScale >= 1.5f) {
+          Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            saveButton(Modifier.fillMaxWidth())
+            shareButton(Modifier.fillMaxWidth())
+          }
+        } else {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            saveButton(Modifier.weight(1f))
+            shareButton(Modifier.weight(1f))
           }
         }
       }

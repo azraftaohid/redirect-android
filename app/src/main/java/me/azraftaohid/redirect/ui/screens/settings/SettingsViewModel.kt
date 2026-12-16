@@ -61,9 +61,15 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
   private var tokensJob: Job? = null
   private var exportJob: Job? = null
 
-  init {
-    // Tokens follow the principal: an offline launch has none, and the list loads once it is verified (audit §3.1).
-    viewModelScope.launch {
+  private var principalWatchJob: Job? = null
+
+  /**
+   * Starts loading tokens once Settings is shown; idempotent. Tokens follow the principal: an offline launch has none,
+   * and the list loads once it is verified (audit §3.1). Nothing is fetched on launch or share (E1).
+   */
+  fun onScreenEntered() {
+    if (principalWatchJob != null) return
+    principalWatchJob = viewModelScope.launch {
       repository.session
         .map { it.principal?.kind }
         .distinctUntilChanged()
@@ -117,13 +123,14 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
   }
 
   fun createToken(name: String, expiresAtIso: String?) {
+    if (_uiState.value.isCreatingToken) return
     val trimmed = name.trim()
     if (trimmed.isEmpty() || trimmed.length > 64) {
       _uiState.update { it.copy(createTokenError = "Token name must be 1–64 characters.") }
       return
     }
+    _uiState.update { it.copy(isCreatingToken = true, createTokenError = null) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isCreatingToken = true, createTokenError = null) }
       runSuspendCatching { repository.createToken(CreateTokenRequest(name = trimmed, expiresAt = expiresAtIso)) }
         .onSuccess { created ->
           _uiState.update {
@@ -160,8 +167,9 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
   }
 
   fun confirmRotateInitial() {
+    if (_uiState.value.isRotating) return
+    _uiState.update { it.copy(isRotating = true) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isRotating = true) }
       runSuspendCatching { repository.rotateInitialToken() }
         .onSuccess { rotated ->
           _uiState.update {
@@ -197,14 +205,15 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
     _uiState.update { it.copy(revokeTarget = null, isRevoking = false) }
   }
 
-  fun confirmRevoke(activePrincipalId: String?) {
+  fun confirmRevoke() {
+    if (_uiState.value.isRevoking) return
     val target = _uiState.value.revokeTarget ?: return
+    _uiState.update { it.copy(isRevoking = true) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isRevoking = true) }
       runSuspendCatching { repository.revokeToken(target.id) }
         .onSuccess {
           _uiState.update { it.copy(revokeTarget = null, isRevoking = false) }
-          if (target.id == activePrincipalId) {
+          if (target.id == repository.session.value.principal?.id) {
             // Revoking the token in use is an explicit sign-out (§5.2); the epoch change clears this ViewModel.
             repository.signOut()
           } else {
@@ -241,8 +250,9 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
   }
 
   fun confirmRevokeAll() {
+    if (_uiState.value.isRevokingAll) return
+    _uiState.update { it.copy(isRevokingAll = true, tokensError = null) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isRevokingAll = true, tokensError = null) }
       runSuspendCatching { repository.revokeAllTokens() }
         .onSuccess { res ->
           val msg = if (res.truncated) {

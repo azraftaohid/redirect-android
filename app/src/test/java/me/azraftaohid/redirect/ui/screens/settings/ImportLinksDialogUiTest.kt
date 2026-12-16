@@ -180,7 +180,7 @@ class ImportLinksDialogUiTest {
     composeRule.onNodeWithTag("mapping_core_summary").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("import_converted_preview").performScrollTo().assertIsDisplayed()
 
-    composeRule.onNodeWithTag("mapping_core_edit_button").performScrollTo().performClick()
+    composeRule.onNodeWithTag("mapping_core_toggle").performScrollTo().performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("mapping_source_targetUrl").performScrollTo().assertIsDisplayed()
   }

@@ -1,5 +1,6 @@
 package me.azraftaohid.redirect.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -216,54 +218,16 @@ private fun SessionContent(
             NavigationBar(
               containerColor = MaterialTheme.colorScheme.surface,
             ) {
-              NavigationBarItem(
-                selected = currentDestination?.hasRoute<LinksRoute>() == true,
-                onClick = { navigateToTab(LinksRoute) },
-                icon = {
-                  Icon(
-                    imageVector = if (currentDestination?.hasRoute<LinksRoute>() == true) {
-                      Icons.Filled.Link
-                    } else {
-                      Icons.Outlined.Link
-                    },
-                    contentDescription = stringResource(R.string.nav_links),
-                  )
-                },
-                label = { Text(stringResource(R.string.nav_links)) },
-                modifier = Modifier.testTag("nav_tab_links"),
-              )
-              NavigationBarItem(
-                selected = currentDestination?.hasRoute<ShareRoute>() == true,
-                onClick = { navigateToTab(ShareRoute) },
-                icon = {
-                  Icon(
-                    imageVector = if (currentDestination?.hasRoute<ShareRoute>() == true) {
-                      Icons.Filled.Share
-                    } else {
-                      Icons.Outlined.Share
-                    },
-                    contentDescription = stringResource(R.string.nav_share),
-                  )
-                },
-                label = { Text(stringResource(R.string.nav_share)) },
-                modifier = Modifier.testTag("nav_tab_share"),
-              )
-              NavigationBarItem(
-                selected = currentDestination?.hasRoute<SettingsRoute>() == true,
-                onClick = { navigateToTab(SettingsRoute) },
-                icon = {
-                  Icon(
-                    imageVector = if (currentDestination?.hasRoute<SettingsRoute>() == true) {
-                      Icons.Filled.Settings
-                    } else {
-                      Icons.Outlined.Settings
-                    },
-                    contentDescription = stringResource(R.string.nav_settings),
-                  )
-                },
-                label = { Text(stringResource(R.string.nav_settings)) },
-                modifier = Modifier.testTag("nav_tab_settings"),
-              )
+              NavTabs.forEach { tab ->
+                val selected = currentDestination?.hasRoute(tab.route::class) == true
+                NavigationBarItem(
+                  selected = selected,
+                  onClick = { navigateToTab(tab.route) },
+                  icon = { NavTabIcon(tab, selected) },
+                  label = { Text(stringResource(tab.labelRes)) },
+                  modifier = Modifier.testTag(tab.testTag),
+                )
+              }
             }
           }
         },
@@ -279,24 +243,16 @@ private fun SessionContent(
               modifier = Modifier.fillMaxHeight(),
               containerColor = MaterialTheme.colorScheme.surface,
             ) {
-              NavigationRailItem(
-                selected = currentDestination?.hasRoute<LinksRoute>() == true,
-                onClick = { navigateToTab(LinksRoute) },
-                icon = { Icon(Icons.Filled.Link, contentDescription = stringResource(R.string.nav_links)) },
-                label = { Text(stringResource(R.string.nav_links)) },
-              )
-              NavigationRailItem(
-                selected = currentDestination?.hasRoute<ShareRoute>() == true,
-                onClick = { navigateToTab(ShareRoute) },
-                icon = { Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.nav_share)) },
-                label = { Text(stringResource(R.string.nav_share)) },
-              )
-              NavigationRailItem(
-                selected = currentDestination?.hasRoute<SettingsRoute>() == true,
-                onClick = { navigateToTab(SettingsRoute) },
-                icon = { Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.nav_settings)) },
-                label = { Text(stringResource(R.string.nav_settings)) },
-              )
+              NavTabs.forEach { tab ->
+                val selected = currentDestination?.hasRoute(tab.route::class) == true
+                NavigationRailItem(
+                  selected = selected,
+                  onClick = { navigateToTab(tab.route) },
+                  icon = { NavTabIcon(tab, selected) },
+                  label = { Text(stringResource(tab.labelRes)) },
+                  modifier = Modifier.testTag(tab.testTag),
+                )
+              }
             }
           }
 
@@ -325,8 +281,8 @@ private fun SessionContent(
 
             Box(
               modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 840.dp),
+                .widthIn(max = 840.dp)
+                .fillMaxSize(),
             ) {
               NavHost(
                 navController = navController,
@@ -374,4 +330,27 @@ private fun SessionContent(
       }
     }
   }
+}
+
+/** One top-level destination, shared by [NavigationBar] and [NavigationRail]. */
+private data class NavTab(
+  val route: Any,
+  @param:StringRes val labelRes: Int,
+  val selectedIcon: ImageVector,
+  val unselectedIcon: ImageVector,
+  val testTag: String,
+)
+
+private val NavTabs = listOf(
+  NavTab(LinksRoute, R.string.nav_links, Icons.Filled.Link, Icons.Outlined.Link, "nav_tab_links"),
+  NavTab(ShareRoute, R.string.nav_share, Icons.Filled.Share, Icons.Outlined.Share, "nav_tab_share"),
+  NavTab(SettingsRoute, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_tab_settings"),
+)
+
+@Composable
+private fun NavTabIcon(tab: NavTab, selected: Boolean) {
+  Icon(
+    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+    contentDescription = stringResource(tab.labelRes),
+  )
 }

@@ -156,7 +156,7 @@ fun DashboardScreen(
                 keyboardType = KeyboardType.Uri,
                 imeAction = ImeAction.Done,
               ),
-              keyboardActions = KeyboardActions(onDone = { viewModel.quickShorten() }),
+              keyboardActions = KeyboardActions(onDone = { if (!uiState.isQuickShortening) viewModel.quickShorten() }),
               textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFontFamily),
               modifier = Modifier
                 .fillMaxWidth()

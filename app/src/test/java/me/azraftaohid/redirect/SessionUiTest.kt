@@ -21,6 +21,7 @@ import me.azraftaohid.redirect.domain.model.RedirectApiException
 import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.ui.AppViewModel
 import me.azraftaohid.redirect.ui.screens.dashboard.DashboardViewModel
+import me.azraftaohid.redirect.ui.screens.settings.ImportViewModel
 import me.azraftaohid.redirect.ui.screens.settings.SettingsViewModel
 import me.azraftaohid.redirect.ui.screens.share.ShareViewModel
 import okhttp3.Interceptor
@@ -136,6 +137,7 @@ class SessionUiTest {
       "dashboard" to provider[DashboardViewModel::class.java],
       "share" to provider[ShareViewModel::class.java],
       "settings" to provider[SettingsViewModel::class.java],
+      "import" to provider[ImportViewModel::class.java],
     )
   }
 

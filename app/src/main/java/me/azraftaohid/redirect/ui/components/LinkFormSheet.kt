@@ -1,7 +1,6 @@
 package me.azraftaohid.redirect.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,7 +50,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,10 +73,6 @@ import me.azraftaohid.redirect.domain.model.LinkPatch
 import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.util.DateUtils
 import me.azraftaohid.redirect.domain.util.ValidationUtils
-import me.azraftaohid.redirect.ui.components.bringIntoViewOnFocus
-import me.azraftaohid.redirect.ui.components.focusBringIntoViewAnchor
-import me.azraftaohid.redirect.ui.components.focusBringIntoViewport
-import me.azraftaohid.redirect.ui.components.rememberFocusBringIntoViewState
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 import java.util.Calendar
@@ -91,7 +85,7 @@ private enum class LinkFormFocusField {
   TAG_DRAFT,
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LinkFormSheet(
   existingLink: LinkRecord?,

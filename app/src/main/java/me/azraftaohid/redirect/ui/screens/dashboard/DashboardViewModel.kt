@@ -98,6 +98,7 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
   }
 
   fun quickShorten() {
+    if (_uiState.value.isQuickShortening) return
     val raw = _uiState.value.quickUrl
     val normalized = ValidationUtils.normalizeTargetUrlInput(raw)
     val serverBase = repository.session.value.config.baseUrl
@@ -106,8 +107,8 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
       _uiState.update { it.copy(quickError = err) }
       return
     }
+    _uiState.update { it.copy(isQuickShortening = true, quickError = null) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isQuickShortening = true, quickError = null) }
       showFirstPageOnNextRefresh = true
       runSuspendCatching { repository.createLink(CreateLinkRequest(targetUrl = normalized)) }
         .onSuccess { created ->
@@ -241,8 +242,9 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
   }
 
   fun createFromForm(request: CreateLinkRequest) {
+    if (_uiState.value.isFormSubmitting) return
+    _uiState.update { it.copy(isFormSubmitting = true, formError = null) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isFormSubmitting = true, formError = null) }
       showFirstPageOnNextRefresh = true
       runSuspendCatching { repository.createLink(request) }
         .onSuccess { created ->
@@ -258,8 +260,9 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
   }
 
   fun patchFromForm(id: String, patch: LinkPatch) {
+    if (_uiState.value.isFormSubmitting) return
+    _uiState.update { it.copy(isFormSubmitting = true, formError = null) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isFormSubmitting = true, formError = null) }
       runSuspendCatching { repository.patchLink(id, patch) }
         .onSuccess { updated ->
           _uiState.update { state ->
@@ -295,9 +298,10 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
   }
 
   fun confirmDelete() {
+    if (_uiState.value.isDeleting) return
     val target = _uiState.value.deleteTargetLink ?: return
+    _uiState.update { it.copy(isDeleting = true) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isDeleting = true) }
       runSuspendCatching { repository.deleteLink(target.id) }
         .onSuccess {
           _uiState.update { it.copy(deleteTargetLink = null, isDeleting = false) }

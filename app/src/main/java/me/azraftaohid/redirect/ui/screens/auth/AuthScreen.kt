@@ -123,8 +123,8 @@ fun AuthScreen(viewModel: AuthViewModel, modifier: Modifier = Modifier) {
   ) {
     Column(
       modifier = Modifier
-        .fillMaxWidth()
-        .widthIn(max = 520.dp),
+        .widthIn(max = 520.dp)
+        .fillMaxWidth(),
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {

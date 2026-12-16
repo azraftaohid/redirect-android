@@ -45,6 +45,7 @@ class ShareViewModel(private val repository: RedirectRepository) : ViewModel() {
   private var duplicateJob: Job? = null
 
   fun applyIncomingShare(payload: SharedPayload) {
+    duplicateJob?.cancel()
     _uiState.update {
       ShareUiState(
         url = payload.url,
@@ -84,6 +85,10 @@ class ShareViewModel(private val repository: RedirectRepository) : ViewModel() {
 
   fun shorten() {
     val state = _uiState.value
+    if (state.isSubmitting) return
+    // A late duplicate hint must not land on top of the submission.
+    duplicateJob?.cancel()
+    _uiState.update { it.copy(isCheckingDuplicate = false) }
     val serverBase = repository.session.value.config.baseUrl
     val normalized = ValidationUtils.normalizeTargetUrlInput(state.url)
     val urlErr = ValidationUtils.validateTargetUrl(normalized, serverBase)
@@ -100,8 +105,8 @@ class ShareViewModel(private val repository: RedirectRepository) : ViewModel() {
       }
     }
 
+    _uiState.update { it.copy(isSubmitting = true, error = null) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isSubmitting = true, error = null) }
       runSuspendCatching {
         repository.createLink(
           CreateLinkRequest(

@@ -53,7 +53,9 @@ fun DailyChart(points: List<DailyClickPoint>, modifier: Modifier = Modifier) {
     return
   }
 
-  val maxClicks = remember(points) { (points.maxOfOrNull { it.clicks } ?: 0).coerceAtLeast(1) }
+  val peakClicks = remember(points) { points.maxOfOrNull { it.clicks } ?: 0 }
+  // Drawing divides by this; the label shows the real peak, so an all-zero series reads "Max: 0".
+  val maxClicks = peakClicks.coerceAtLeast(1)
   val isBarMode = points.size <= 30
 
   val primaryColor = MaterialTheme.colorScheme.primary
@@ -95,7 +97,7 @@ fun DailyChart(points: List<DailyClickPoint>, modifier: Modifier = Modifier) {
         )
       }
       Text(
-        text = "Max: ${points.maxOfOrNull { it.clicks } ?: 0}",
+        text = "Max: $peakClicks",
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )

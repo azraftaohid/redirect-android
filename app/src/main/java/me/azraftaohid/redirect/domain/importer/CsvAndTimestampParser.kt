@@ -377,14 +377,6 @@ object CsvAndTimestampParser {
     }
 
     ISO_WITH_TZ_REGEX.matchEntire(trimmed)?.let { m ->
-      val validDate = buildValidatedUtcMillis(
-        m.groupValues[1].toInt(),
-        m.groupValues[2].toInt(),
-        m.groupValues[3].toInt(),
-      )
-      if (validDate == null) {
-        return Result.failure(IllegalArgumentException("Invalid calendar date \"${trimmed.take(64)}\"."))
-      }
       val hour = m.groupValues[4].toInt()
       val min = m.groupValues[5].toInt()
       val sec = m.groupValues[6].ifEmpty { "0" }.toInt()

@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,6 +57,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,13 +66,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowInsetsControllerCompat
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.importer.CsvDelimiterOption
 import me.azraftaohid.redirect.domain.importer.FieldMappingMode
@@ -128,6 +134,17 @@ fun ImportLinksDialog(
       decorFitsSystemWindows = false,
     ),
   ) {
+    // The full-screen dialog has its own window: match its bar icons to the theme so they stay legible (F9).
+    val view = LocalView.current
+    val darkTheme = isSystemInDarkTheme()
+    SideEffect {
+      (view.parent as? DialogWindowProvider)?.window?.let { window ->
+        WindowInsetsControllerCompat(window, view).apply {
+          isAppearanceLightStatusBars = !darkTheme
+          isAppearanceLightNavigationBars = !darkTheme
+        }
+      }
+    }
     BoxWithConstraints(
       modifier = Modifier
         .fillMaxSize()
@@ -590,7 +607,7 @@ private fun SourceFileCard(state: ImportDialogState, onPickFile: () -> Unit, onT
         Spacer(Modifier.width(8.dp))
         Text(
           text = if (state.fileName.isNotEmpty()) "Change File" else stringResource(R.string.import_select_file),
-          maxLines = 1,
+          textAlign = TextAlign.Center,
         )
       }
 
@@ -753,7 +770,7 @@ private fun FormatOptionsCard(
               enabled = !state.isImporting,
               modifier = Modifier.testTag("import_csv_delimiter_${option.name.lowercase()}"),
             ) {
-              Text(shortLabel, maxLines = 1)
+              Text(shortLabel, textAlign = TextAlign.Center)
             }
           }
         }
@@ -831,7 +848,7 @@ private fun SlashDateOrderCard(state: ImportDialogState, onSlashDateOrderChange:
             enabled = !state.isImporting,
             modifier = Modifier.testTag("import_slash_date_${order.name.lowercase()}"),
           ) {
-            Text(label, maxLines = 1)
+            Text(label, textAlign = TextAlign.Center)
           }
         }
       }
@@ -944,7 +961,7 @@ private fun ConflictResolutionCard(state: ImportDialogState, onConflictModeChang
           enabled = !state.isImporting,
           modifier = Modifier.testTag("import_mode_skip"),
         ) {
-          Text(stringResource(R.string.import_conflict_skip), maxLines = 1)
+          Text(stringResource(R.string.import_conflict_skip), textAlign = TextAlign.Center)
         }
         SegmentedButton(
           selected = state.conflictMode == ImportConflictMode.OVERWRITE,
@@ -953,7 +970,7 @@ private fun ConflictResolutionCard(state: ImportDialogState, onConflictModeChang
           enabled = !state.isImporting,
           modifier = Modifier.testTag("import_mode_overwrite"),
         ) {
-          Text(stringResource(R.string.import_conflict_overwrite), maxLines = 1)
+          Text(stringResource(R.string.import_conflict_overwrite), textAlign = TextAlign.Center)
         }
       }
       Text(

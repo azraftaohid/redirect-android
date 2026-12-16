@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.domain.model.ServerConfig
+import me.azraftaohid.redirect.domain.model.TokenInfo
 import me.azraftaohid.redirect.testing.FakeDocumentStore
 import me.azraftaohid.redirect.testing.FakeHttp
 import me.azraftaohid.redirect.testing.MainDispatcherRule
@@ -72,9 +73,33 @@ class SettingsViewModelTest {
   fun tokenList_loadsWhenThePrincipalKindChanges() {
     val repo = offlineLaunch()
     val vm = SettingsViewModel(repo, docs)
+    http.handler = { rec -> if (rec.path == "/api/v1/tokens") tokensReply else FakeHttp.principal(kind = "initial") }
+
+    // Nothing is fetched until Settings is shown (E1), even once the principal can manage tokens.
+    runBlocking { repo.refreshPrincipal() }
     scheduler.advanceUntilIdle()
+    assertEquals("initial", repo.session.value.principal?.kind)
     assertTrue(http.calls("/api/v1/tokens").isEmpty())
     assertFalse(vm.uiState.value.isLoadingTokens)
+
+    vm.onScreenEntered()
+    settle { vm.uiState.value.tokens.isNotEmpty() }
+    assertEquals(listOf("initial"), vm.uiState.value.tokens.map { it.id })
+    assertEquals(1, http.calls("/api/v1/tokens").size)
+
+    // Idempotent: entering again neither restarts the collector nor refetches.
+    vm.onScreenEntered()
+    scheduler.advanceUntilIdle()
+    assertEquals(1, http.calls("/api/v1/tokens").size)
+  }
+
+  @Test
+  fun tokenList_entersOfflineThenLoadsWhenThePrincipalBecomesKnown() {
+    val repo = offlineLaunch()
+    val vm = SettingsViewModel(repo, docs)
+    vm.onScreenEntered()
+    scheduler.advanceUntilIdle()
+    assertTrue(http.calls("/api/v1/tokens").isEmpty())
 
     http.handler = { rec -> if (rec.path == "/api/v1/tokens") tokensReply else FakeHttp.principal(kind = "initial") }
     runBlocking { repo.refreshPrincipal() }
@@ -83,6 +108,56 @@ class SettingsViewModelTest {
     assertEquals(listOf("initial"), vm.uiState.value.tokens.map { it.id })
     assertEquals(1, http.calls("/api/v1/tokens").size)
   }
+
+  @Test
+  fun confirmRevoke_ofTheActiveToken_signsOut() {
+    val repo = offlineLaunch()
+    http.handler = { rec ->
+      when {
+        rec.path == "/api/v1/tokens/tok-a" -> Reply(200, """{"deleted":true,"id":"tok-a"}""")
+        rec.path == "/api/v1/tokens" -> tokensReply
+        else -> FakeHttp.principal(kind = "initial", id = "tok-a")
+      }
+    }
+    runBlocking { repo.refreshPrincipal() }
+    val epochBefore = repo.session.value.epoch
+    val vm = SettingsViewModel(repo, docs)
+
+    vm.requestRevoke(token(id = "tok-a"))
+    vm.confirmRevoke()
+    settle { !repo.session.value.isAuthenticated }
+
+    assertEquals("DELETE", http.calls("/api/v1/tokens/tok-a").single().request.method)
+    assertTrue(repo.session.value.config.apiToken.isEmpty())
+    assertEquals("https://go.example.com", repo.session.value.config.baseUrl)
+    assertEquals(epochBefore + 1, repo.session.value.epoch)
+  }
+
+  @Test
+  fun confirmRevoke_ofAnotherToken_keepsTheSessionAndRefreshes() {
+    val repo = offlineLaunch()
+    http.handler = { rec ->
+      when {
+        rec.path == "/api/v1/tokens/tok-b" -> Reply(200, """{"deleted":true,"id":"tok-b"}""")
+        rec.path == "/api/v1/tokens" -> tokensReply
+        else -> FakeHttp.principal(kind = "initial", id = "tok-a")
+      }
+    }
+    runBlocking { repo.refreshPrincipal() }
+    val vm = SettingsViewModel(repo, docs)
+
+    vm.requestRevoke(token(id = "tok-b"))
+    vm.confirmRevoke()
+    vm.confirmRevoke() // in flight: ignored
+    settle { !vm.uiState.value.isRevoking && http.calls("/api/v1/tokens").isNotEmpty() }
+
+    assertEquals(1, http.calls("/api/v1/tokens/tok-b").size)
+    assertTrue(repo.session.value.isAuthenticated)
+    assertNull(vm.uiState.value.revokeTarget)
+  }
+
+  private fun token(id: String) =
+    TokenInfo(id = id, name = id, createdAt = "2026-01-01T00:00:00.000Z", preview = "rdir_…$id")
 
   @Test
   fun reverify_verifiesAnUnknownPrincipal() {
