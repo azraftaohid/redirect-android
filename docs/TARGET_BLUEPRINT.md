@@ -2,6 +2,7 @@
 
 > **Scope:** Target architecture and engineering standards for `~/project/redirect-android` only, derived from the verified findings and owner decisions in [AUDIT_REPORT.md](AUDIT_REPORT.md) (§3 findings, §4 decisions, §5 verification log). The backend (`~/project/redirect`) is a fixed, read-only contract.
 > **Design principle:** Proportional engineering. Redirect is a ~12K LOC single-module REST client for a self-hosted URL shortener: no multi-module split, no DI framework, no local database, no speculative abstraction layers. An abstraction exists here only if it has a second implementation (a test fake) or enforces a documented rule.
+> **Revision (2026-12-17):** Applies owner decisions D24–D27 from the cost and loop audit (`COST_AND_LOOP_AUDIT.md`): cancellable `enqueue()` with a 16 MB response cap (§1 decision 7), 1,000-link export pages with pre-check/streaming/cleanup (§6.3), a 10,000-row import hard cap (§6.1), and a non-negative KV grace-window lower bound (§5.1).
 > **Revision (2026-12-10):** Applies the owner's follow-up answers (D11–D19), moves the target to an upgraded toolchain, and adopts tiered build gates from `~/agent-playbooks/gradle-gate-speed.md` (§7.0, §11). Every Gradle gate in §7 was run on a scratch copy of this repo with that toolchain: Gradle 9.9.3, AGP 9.5.3, Kotlin 2.5.0, JBR 21, compileSdk 37.1, Robolectric 4.18.1, Linux aarch64. Later 2026-12-10 changes apply D22 and D23: ending a session discards the session's ViewModels at once (§1 decision 4, §5.2), and only an import interrupted by an automatic session end is kept for resumption (§6.2 step 6). The 2026-12-09 revision synced the blueprint with the corrected audit, applied the §4 decisions, and removed over-engineered items. See Appendix A.
 
 ---
@@ -33,6 +34,10 @@
 | D21 | Keep the lint speed-ups off (`ignoreTestSources`, `checkReleaseBuilds = false`) | §7.0 "Not adopted"; §7.2 block unchanged |
 | D22 | After sign-out (or any session end), the previous session's tokens and loaded data must not stay in memory | §1 decision 4: `epoch` also increments when a session ends, clearing the session `ViewModelStore` immediately; §5.2: `SessionState` is replaced, not copied. The one exception is D23 |
 | D23 | An explicit sign-out discards everything, including an interrupted import. An automatic session end (`401` outside the grace window) keeps only the interrupted import, which resumes after sign-in to the **same server**, once the user confirms. Kept in memory only: lost on process death (accepted, D6) | §5.2; §6.2 step 6 (`PendingImport` held by `RedirectRepository`) |
+| D24 | Replace blocking OkHttp `execute()` with a cancellable `enqueue()` helper and cap response bodies | §1 decision 7: private `suspendCancellableCoroutine` + `enqueue()` helper inside `RedirectApiClient` calling `call.cancel()` on cancellation, plus a 16 MB response-body cap |
+| D25 | Raise export page size to `1,000` (`EXPORT_MAX_LIMIT`) with a 100-page cap (same 100,000-link ceiling), pre-check total, stream JSON, and clean up failed exports | §6.3: `limit=1` pre-check, 100 pages × 1,000 links, repeated-cursor stop, staged streaming writer, delete SAF document on failure/cancellation |
+| D26 | Cap imports at `10,000` rows (50 chunks of 200) | §6.1: hard row cap `MAX_IMPORT_ROWS = 10_000` enforced after parsing/array selection (2× headroom over D9 while staying within D1 free-tier daily writes and the 120 req/60 s API rate limit) |
+| D27 | Require non-negative elapsed time for the KV propagation grace window | §5.1 / §5.2: `elapsed in 0 until 60_000L` so backwards clock jumps cannot keep the grace window open indefinitely |
 
 ---
 
@@ -68,7 +73,7 @@ MainActivity (edge-to-edge host; forwards ACTION_SEND once; passes factory into 
 4. **Session-scoped ViewModels.** `AppViewModel` (Activity-scoped) holds a `ViewModelStore` keyed by `SessionState.epoch`. `epoch` increments on every session transition: when the session becomes authenticated **and** when it ends (`signOut()` or `endSession()`, §5.2; D22). When the epoch changes, or `AppViewModel.onCleared()` runs, the old store is `clear()`ed. The previous session's ViewModels, with their links, stats, token lists, revealed tokens, and running jobs (including an in-progress import or export), are therefore discarded the moment the session ends, not at the next sign-in. The only state that outlives an automatic session end is an interrupted import, and `RedirectRepository` holds it, not a ViewModel (§6.2 step 6; D23). `RedirectApp` provides the current store as `LocalViewModelStoreOwner` around `AuthScreen` and the authenticated `NavHost`, so the signed-out period gets its own store (used by `AuthViewModel`), which is cleared when sign-in succeeds. Tab ViewModels are requested with that owner. `LinkStatsViewModel` uses its nav entry, whose store also lives inside the session store. `rememberNavController()` is called inside the authenticated branch, so the back stack and its route arguments leave memory with it. Result: the ViewModels survive rotation, and sign-out and sign-in both start clean. This fixes the stale-data finding, including the token list that never loads.
 5. **Models stay as they are.** The `@Serializable` data classes in `domain/model/` are shared by `data` and `ui`; there is no DTO/domain/UI mapping layer. Exception types move to `domain/model/ApiErrors.kt` (they are plain Kotlin), so ViewModels can handle them without importing `data/network/`.
 6. **Transfer orchestration lives in `RedirectRepository`.** Export pagination and chunked import move out of `RedirectApiClient` into the repository, which wraps **each chunk** in `runAuthenticated`. There is no separate `TransferCoordinator` class.
-7. **Blocking OkHttp `execute()` stays.** A cancellable `enqueue` wrapper is not required. Idempotent imports (§6.2) remove the only consequence that mattered. It may be added later as a private ~15-line function inside `RedirectApiClient` (not a new file).
+7. **Private cancellable `enqueue()` helper inside `RedirectApiClient` (D24).** Replaces blocking `execute()` with a private ~15–20-line `suspendCancellableCoroutine` + `call.enqueue()` helper inside `RedirectApiClient` (not a new file) that invokes `call.cancel()` on coroutine cancellation and closes racing responses, alongside a 16 MB response-body cap.
 
 ### Deliberately excluded
 Hilt/Koin/KSP · Gradle modules · Room/DataStore/offline cache · Tink · Detekt · Konsist/ArchUnit · MockWebServer · `network_security_config.xml` · DTO↔domain mappers · `ACTION_VIEW`/App Links · a localization pass · streaming import parsers.
@@ -239,7 +244,7 @@ A pure-JVM test, run by `:app:testDebugUnitTest`, that reads `src/main/java/me/a
 - `bootstrapVerify()` outcomes:
   - 200 → authenticated.
   - 3xx/Access → authenticated + `accessExpired`.
-  - `401` inside the grace window → authenticated + KV warning.
+  - `401` inside the grace window (`0 until 60_000L` ms; D27 — a backwards clock jump is outside the window) → authenticated + KV warning.
   - `401` outside it → `endSession()`.
   - **any other status (429, 5xx, `https_redirect`) or `IOException`** → stay authenticated, set `principal = null` and `connectivityError = message`, and **never clear credentials**.
 - When `principal == null`, `AppViewModel` re-runs `verifyAuth` after the next successful authenticated request. Settings also shows a "Re-verify" action. This fixes the offline-launch token-management lockout.
@@ -314,9 +319,10 @@ Not needed, verified:
 
 ## 6. Import / Export
 
-### 6.1 Limits & flow (D9)
+### 6.1 Limits & flow (D9, D26)
 - `ImportViewModel.onFilePicked(uri: String)` calls `DocumentStore.readText(uri, maxBytes = 10 * 1024 * 1024)`. It rejects larger files before reading, using `OpenableColumns.SIZE`, plus a bounded read as a backstop. Parsing runs on `Dispatchers.Default`.
-- At 5,000 rows, holding `rawContent`, `rawRows`, and `transformedResult` in memory is acceptable. No streaming parser.
+- Hard row cap of `10,000` rows (`MAX_IMPORT_ROWS = 10_000`, D26), enforced after parsing or array/CSV option selection; files exceeding the cap are rejected with a clear `parseError` before transforming or uploading.
+- At up to 10,000 rows, holding `rawContent`, `rawRows`, and `transformedResult` in memory is acceptable. No streaming parser.
 - CSV slash dates (D16):
   - **`YYYY/MM/DD`** (the year-first branch of `SLASH_DATETIME_REGEX`, groups 1–3) is always read as year/month/day. This is already the case and needs no option. The mapping UI hint recommends this form.
   - **`nn/nn/YYYY`** is ambiguous, and year/month/day cannot settle it, so it gets a toggle: `enum class SlashDateOrder { MONTH_FIRST, DAY_FIRST }` in `ImportDialogState`, shown in the mapping UI as a two-option segmented button ("Month/Day/Year", "Day/Month/Year").
@@ -342,9 +348,9 @@ Not needed, verified:
    - `discardPendingImport()`, `signOut()`, or a sign-in to a different `baseUrl` drops the record.
    - The record never contains credentials. Process death loses it (accepted).
 
-### 6.3 Export
-- `RedirectRepository.exportAll()` follows the cursor pagination. If `hasMore` is still true at the 200-page cap, it fails with "Export exceeds 100,000 links" instead of writing a truncated file.
-- The JSON is built on `Dispatchers.Default` and written via `DocumentStore.writeText`, all inside `SettingsViewModel.viewModelScope` (R11).
+### 6.3 Export (D25)
+- `RedirectRepository` pre-checks total link count with one `GET /api/v1/links?limit=1` call (failing immediately with `"Export exceeds 100,000 links"` when `total > 100_000`), then follows cursor pagination at `1,000` links per page (`EXPORT_MAX_LIMIT`) with a 100-page cap (same 100,000-link ceiling; fails with `"Export exceeds 100,000 links"` if exceeded, and fails immediately on a repeated cursor).
+- Pages are streamed incrementally as JSON into a staged `DocumentStore` writer on `Dispatchers.IO` inside `SettingsViewModel.viewModelScope` (R11) and committed to the SAF document only after all pages succeed. On failure or cancellation, the temp file and the created SAF document are deleted (`NonCancellable`), so no truncated or 0-byte file is left behind.
 
 ---
 
@@ -484,7 +490,7 @@ All tests live under `app/src/test/java/me/azraftaohid/redirect/`, named per fea
 | `ui/components/LinkFormSheet.kt` | **Keep, refactor lightly** | `rememberSaveable` drafts; use shared `FocusBringIntoView`; param order fix; labeled switch rows (A1) |
 | `MainActivity.kt`, `ui/RedirectApp.kt` | **Restructure** | `RedirectApplication` + `AppContainer`; `AppViewModel` with a session `ViewModelStore`; share guard (§5.4); register `android:name=".RedirectApplication"` in the manifest |
 | `data/storage/SecurePreferences.kt` | **Replace** | `CredentialStore` + `KeystoreCredentialStore` (§4.1); `security-crypto` removed |
-| `data/network/RedirectApiClient.kt` | **Refactor** | Remove `exportAllLinks`/`importLinksChunked` loops (→ repository) and dead `getLink()`; redirect/HTML diagnosis; no `details` in messages; keep blocking `execute()` |
+| `data/network/RedirectApiClient.kt` | **Refactor** | Remove `exportAllLinks`/`importLinksChunked` loops (→ repository) and dead `getLink()`; redirect/HTML diagnosis; no `details` in messages; private cancellable `enqueue()` helper + 16 MB response cap (D24) |
 | `data/repository/RedirectRepository.kt` | **Refactor** | `ensureBootstrapped`, no credential wipe on non-401, `signOut`/`endSession`, `epoch` (incremented on sign-in and on every session end), per-chunk `runAuthenticated`, `PendingImport` (§6.2 step 6), export cap error, R9 |
 | `ui/screens/auth/AuthScreen.kt` | **Refactor + `AuthViewModel`** | No repository access; saveable form; `http://` warning; the Wrangler hint shows the Dashboard KV path for deployed Workers and labels `--local` as local-dev only (`redirect/README.md:84-86`) |
 | `ui/screens/dashboard/*`, `share/*`, `stats/*` | **Refactor** | §5.3 items; buffered events |

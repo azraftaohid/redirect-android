@@ -10,7 +10,7 @@ It is online-only and English-only. Excluded: Hilt/Koin/KSP, Room/DataStore, Tin
 - `~/project/redirect` is the backend: a read-only API contract reference. Never write, format, build, or run git in it.
 - **`cd ~/project/redirect-android` before every `git` or `./gradlew` command.** The workspace may open in the backend repo.
 - On-demand references (read them, do not copy their prose here or into code comments):
-  - `docs/TARGET_BLUEPRINT.md`: the target design. Cite it by `§` number. Owner decisions D1–D23 are in its §0.
+  - `docs/TARGET_BLUEPRINT.md`: the target design. Cite it by `§` number. Owner decisions D1–D27 are in its §0.
   - `docs/MIGRATION.md`: the 7-step order and per-step checklists. Work on one step at a time.
   - `docs/AUDIT_REPORT.md`: the findings and the original owner answers (D1–D10).
 
@@ -88,7 +88,8 @@ Host rules (shared 4-core aarch64 machine):
 - The `@Serializable` models in `domain/model/` are shared by `data` and `ui`: no DTO/domain/UI mappers.
   Exceptions live in `domain/model/ApiErrors.kt`.
 - `RedirectRepository` owns export pagination and chunked import, wrapping **each chunk** in `runAuthenticated`.
-  `RedirectApiClient` is transport only: one function per endpoint, no page or chunk loops, blocking `execute()`.
+  `RedirectApiClient` is transport only: one function per endpoint, no page or chunk loops, private cancellable
+  `enqueue()` helper (`call.cancel()` on cancellation, 16 MB response cap; D24).
   No `TransferCoordinator`.
 - Add an abstraction only if it has a second implementation (a test fake) or enforces a rule here.
 
@@ -140,12 +141,13 @@ How the rules are enforced:
   the cleared config (never `copy()` it) carrying `epoch = old + 1` (never the default `0`). The `epoch` change cancels the caller.
   - `signOut()` (Sign Out button, or revoking the token in use) clears `apiToken`, `tokenSetAtMillis`, `cfAccessClientId`, and `cfAccessClientSecret`, and keeps `baseUrl`.
   - `endSession(reason)` (a `401` outside the KV grace window) clears only `apiToken` and `tokenSetAtMillis`; it keeps any `PendingImport`, `signOut()` drops it.
-- **Bootstrap:** `ensureBootstrapped()` runs once per process. The outcomes:
+- **Bootstrap:** `ensureBootstrapped()` runs once per process. The KV grace window is bounded to `0 until 60_000L` ms
+  (D27; a negative delta from a backwards clock jump is outside the window). The outcomes:
   - 200, a 3xx/Access redirect, or a `401` inside the grace window → authenticated (with `accessExpired` or the KV warning as applicable);
   - a `401` outside the grace window → `endSession()`, which is the only outcome that clears anything;
   - every other outcome (for example 429, 5xx, `https_redirect`, or an `IOException`) keeps the session and credentials,
     with `principal = null` and `connectivityError` set.
-- **Import:** 10 MB cap checked before reading; parse on `Dispatchers.Default`. Before upload, assign 8-char client slugs
+- **Import:** 10 MB cap checked before reading and 10,000-row hard cap after parsing (D9, D26); parse on `Dispatchers.Default`. Before upload, assign 8-char client slugs
   (`generateValidRandomSlug(length = 8)`, unique within the file) to slugless rows. Retries reuse `uploadItems` and never
   regenerate slugs. Chunks of 200, each in `runAuthenticated`; an interruption throws `ImportInterruptedException` with
   `uncertainChunk`. `YYYY/MM/DD` is always year/month/day; `nn/nn/YYYY` uses the `SlashDateOrder` toggle.
@@ -153,7 +155,9 @@ How the rules are enforced:
   in-memory `PendingImport` (no credentials; never persisted), written via `beforeSessionEnd` before `epoch` changes. Cancel, `IOException`, and 5xx use the `uploadItems` retry path.
   After sign-in to the same `baseUrl`, Settings offers Resume/Discard; **never auto-resume**. Resuming re-sends from
   `uncertainChunk.first` with the same slugs. A different `baseUrl`, a discard, `signOut()`, or completion drops the record.
-- **Export:** cursor pagination with a 200-page cap. Fail with "Export exceeds 100,000 links". Never write a truncated file.
+- **Export:** pre-check total via `limit=1`, then cursor pagination at 1,000 links/page with a 100-page cap (D25).
+  Fail with "Export exceeds 100,000 links" and stop on a repeated cursor. Stream JSON via a staged writer and delete
+  the created document on failure or cancellation; never write a truncated file.
 - **Off the main thread:** `CredentialStore`, `DocumentStore` I/O, every CSV/JSON parse and transform, `buildExportJson`.
   I/O helpers return `Result` and catch `IOException`/`SecurityException` only.
 - **Share and links:** `ACTION_SEND` stays on `MainActivity`. Handle it in `onCreate` only when `savedInstanceState == null` and
