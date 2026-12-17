@@ -42,12 +42,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +90,8 @@ fun ShareScreen(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val semantic = LocalSemanticColors.current
+  val focusManager = LocalFocusManager.current
+  var urlFieldWasFocused by remember { mutableStateOf(false) }
 
   val scrollState = rememberScrollState()
   val focusState = rememberFocusBringIntoViewState<ShareFocusField>(revealAnchorFor = { it != ShareFocusField.URL })
@@ -270,10 +278,22 @@ fun ShareScreen(
             keyboardType = KeyboardType.Uri,
             imeAction = ImeAction.Next,
           ),
+          keyboardActions = KeyboardActions(
+            onNext = {
+              viewModel.checkDuplicateIfNeeded()
+              focusManager.moveFocus(FocusDirection.Down)
+            },
+            onDone = { viewModel.checkDuplicateIfNeeded() },
+          ),
           textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFontFamily),
           modifier = Modifier
             .fillMaxWidth()
             .bringIntoViewOnFocus(focusState, ShareFocusField.URL)
+            .onFocusChanged { state ->
+              // Only a real blur checks; the initial unfocused composition does not.
+              if (urlFieldWasFocused && !state.isFocused) viewModel.checkDuplicateIfNeeded()
+              urlFieldWasFocused = state.isFocused
+            }
             .testTag("share_url_input"),
         )
 

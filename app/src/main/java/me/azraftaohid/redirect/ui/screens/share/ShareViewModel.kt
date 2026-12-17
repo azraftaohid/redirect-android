@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,9 +42,11 @@ class ShareViewModel(private val repository: RedirectRepository) : ViewModel() {
   val events: Flow<ShareEvent> = _events.receiveAsFlow()
 
   private var duplicateJob: Job? = null
+  private var lastCheckedUrl: String? = null
 
   fun applyIncomingShare(payload: SharedPayload) {
     duplicateJob?.cancel()
+    lastCheckedUrl = null
     _uiState.update {
       ShareUiState(
         url = payload.url,
@@ -53,13 +54,46 @@ class ShareViewModel(private val repository: RedirectRepository) : ViewModel() {
       )
     }
     if (payload.url.isNotBlank()) {
-      scheduleDuplicateCheck(payload.url, immediate = true)
+      checkDuplicateIfNeeded()
     }
   }
 
+  /** Never sends a request: the duplicate lookup runs only on focus loss, the keyboard action, or a share (M1). */
   fun onUrlChange(value: String) {
-    _uiState.update { it.copy(url = value, error = null, existingMatch = null) }
-    scheduleDuplicateCheck(value, immediate = false)
+    _uiState.update { it.copy(url = value, error = null) }
+    if (ValidationUtils.normalizeTargetUrlInput(value) != lastCheckedUrl) {
+      duplicateJob?.cancel()
+      lastCheckedUrl = null
+      _uiState.update { it.copy(existingMatch = null, isCheckingDuplicate = false) }
+    }
+  }
+
+  /** Looks up an existing link for the current URL once per complete, normalized address. */
+  fun checkDuplicateIfNeeded() {
+    val normalized = ValidationUtils.normalizeTargetUrlInput(_uiState.value.url)
+    val serverBase = repository.session.value.config.baseUrl
+    if (!ValidationUtils.isEligibleForDuplicateCheck(normalized, serverBase)) {
+      duplicateJob?.cancel()
+      _uiState.update { it.copy(isCheckingDuplicate = false, existingMatch = null) }
+      return
+    }
+    if (normalized == lastCheckedUrl) return
+    duplicateJob?.cancel()
+    lastCheckedUrl = normalized
+    _uiState.update { it.copy(isCheckingDuplicate = true, existingMatch = null) }
+    duplicateJob = viewModelScope.launch {
+      // The duplicate hint is best effort: a failure only hides it, and a later check may retry.
+      runSuspendCatching { repository.listLinks(targetUrl = normalized, limit = 1) }
+        .onSuccess { page ->
+          if (ValidationUtils.normalizeTargetUrlInput(_uiState.value.url) == normalized) {
+            _uiState.update { it.copy(isCheckingDuplicate = false, existingMatch = page.data.firstOrNull()) }
+          }
+        }
+        .onFailure {
+          if (lastCheckedUrl == normalized) lastCheckedUrl = null
+          _uiState.update { it.copy(isCheckingDuplicate = false, existingMatch = null) }
+        }
+    }
   }
 
   fun onTitleChange(value: String) {
@@ -80,13 +114,15 @@ class ShareViewModel(private val repository: RedirectRepository) : ViewModel() {
 
   fun resetForAnother() {
     duplicateJob?.cancel()
+    lastCheckedUrl = null
     _uiState.value = ShareUiState()
   }
 
   fun shorten() {
     val state = _uiState.value
     if (state.isSubmitting) return
-    // A late duplicate hint must not land on top of the submission.
+    // A late duplicate hint must not land on top of the submission. An unfinished lookup may run again later.
+    if (duplicateJob?.isActive == true) lastCheckedUrl = null
     duplicateJob?.cancel()
     _uiState.update { it.copy(isCheckingDuplicate = false) }
     val serverBase = repository.session.value.config.baseUrl
@@ -118,29 +154,13 @@ class ShareViewModel(private val repository: RedirectRepository) : ViewModel() {
       }
         .onSuccess { created ->
           val shortUrl = ValidationUtils.buildShortUrl(serverBase, created.slug)
+          lastCheckedUrl = null
           _uiState.update { it.copy(isSubmitting = false, createdLink = created, error = null) }
           _events.send(ShareEvent.CreatedAndCopied(shortUrl))
         }
         .onFailure { e ->
           _uiState.update { it.copy(isSubmitting = false, error = e.message ?: "Failed to create short link.") }
         }
-    }
-  }
-
-  private fun scheduleDuplicateCheck(rawUrl: String, immediate: Boolean) {
-    duplicateJob?.cancel()
-    val normalized = ValidationUtils.normalizeTargetUrlInput(rawUrl)
-    val serverBase = repository.session.value.config.baseUrl
-    if (ValidationUtils.validateTargetUrl(normalized, serverBase) != null) {
-      _uiState.update { it.copy(isCheckingDuplicate = false, existingMatch = null) }
-      return
-    }
-    duplicateJob = viewModelScope.launch {
-      if (!immediate) delay(350)
-      _uiState.update { it.copy(isCheckingDuplicate = true) }
-      // The duplicate hint is best effort: a failure only hides it.
-      val match = runSuspendCatching { repository.listLinks(targetUrl = normalized, limit = 1) }.getOrNull()
-      _uiState.update { it.copy(isCheckingDuplicate = false, existingMatch = match?.data?.firstOrNull()) }
     }
   }
 }

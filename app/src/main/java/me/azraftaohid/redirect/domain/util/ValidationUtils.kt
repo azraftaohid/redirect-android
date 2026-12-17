@@ -1,6 +1,7 @@
 package me.azraftaohid.redirect.domain.util
 
 import java.net.URI
+import java.net.URISyntaxException
 import java.security.SecureRandom
 
 object ValidationUtils {
@@ -114,6 +115,24 @@ object ValidationUtils {
       return "Destination URL cannot point to this Redirect server ($serverHost)."
     }
     return null
+  }
+
+  /**
+   * True when [normalizedUrl] is a valid target whose host looks complete, so a duplicate lookup is worth a request.
+   * Stricter than [validateTargetUrl], which still accepts single-label LAN hosts on submit.
+   */
+  fun isEligibleForDuplicateCheck(normalizedUrl: String, serverBaseUrl: String? = null): Boolean {
+    if (validateTargetUrl(normalizedUrl, serverBaseUrl) != null) return false
+    val host = try {
+      URI(normalizedUrl.trim()).host
+    } catch (_: URISyntaxException) {
+      null
+    } ?: return false
+    if (host.contains(':') || (host.startsWith("[") && host.endsWith("]"))) return true
+    val labels = host.split('.')
+    if (labels.size == 4 && labels.all { label -> label.toIntOrNull()?.let { it in 0..255 } == true }) return true
+    if (host.equals("localhost", ignoreCase = true)) return true
+    return labels.size >= 2 && labels.none { it.isEmpty() } && labels.last().length >= 2
   }
 
   fun extractHostname(url: String): String? = try {

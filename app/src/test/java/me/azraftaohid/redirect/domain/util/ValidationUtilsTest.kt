@@ -1,6 +1,7 @@
 package me.azraftaohid.redirect.domain.util
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -50,6 +51,25 @@ class ValidationUtilsTest {
       val error = ValidationUtils.validateServerBaseUrl(url)
       assertTrue("$url -> $error", error.orEmpty().contains(reason))
     }
+  }
+
+  @Test
+  fun duplicateCheck_requiresACompleteHost() {
+    listOf(
+      "https://example.com",
+      "https://sub.example.co.uk/path",
+      "http://10.0.0.1/a",
+      "http://[::1]:8080/x",
+      "http://localhost:3000",
+    ).forEach { assertTrue(it, ValidationUtils.isEligibleForDuplicateCheck(it, "https://go.example.com")) }
+    listOf(
+      "https://exam",
+      "https://example.",
+      "https://example.c",
+      "https://go.example.com/loop",
+    ).forEach { assertFalse(it, ValidationUtils.isEligibleForDuplicateCheck(it, "https://go.example.com")) }
+    // Submitting still accepts single-label LAN hosts.
+    assertNull(ValidationUtils.validateTargetUrl("https://exam"))
   }
 
   @Test

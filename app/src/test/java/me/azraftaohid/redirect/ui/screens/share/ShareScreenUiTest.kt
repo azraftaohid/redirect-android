@@ -11,10 +11,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
@@ -102,6 +104,29 @@ class ShareScreenUiTest {
     val clip = clipboard.primaryClip!!
     assertEquals("https://go.example.com/abc", clip.getItemAt(0).text.toString())
     assertNull("short links are not sensitive", clip.description.extras)
+  }
+
+  @Test
+  fun leavingTheUrlField_checksForADuplicateOnce() {
+    val vm = ShareViewModel(signedInRepository())
+    setShareScreen(vm)
+    fun lookups() = http.calls(FakeHttp.LINKS).filter { it.request.method == "GET" }
+
+    composeRule.onNodeWithTag("share_url_input").performClick()
+    composeRule.onNodeWithTag("share_url_input").performTextInput("https://example.com/article")
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("share_url_input").assertIsFocused()
+    assertEquals("typing must not look anything up", 0, lookups().size)
+
+    composeRule.onNodeWithTag("share_title_input").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("share_title_input").assertIsFocused()
+    composeRule.waitUntil(5_000) { lookups().isNotEmpty() && !vm.uiState.value.isCheckingDuplicate }
+    composeRule.waitForIdle()
+
+    assertEquals(1, lookups().size)
+    assertEquals("https://example.com/article", lookups().single().request.url.queryParameter("targetUrl"))
+    composeRule.assertActionableNodesLabeled()
   }
 
   @Test
