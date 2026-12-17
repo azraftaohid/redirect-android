@@ -10,10 +10,12 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
+import me.azraftaohid.redirect.domain.importer.DynamicImporter
 import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.domain.model.TokenInfo
 import me.azraftaohid.redirect.testing.FakeDocumentStore
@@ -31,6 +33,7 @@ import org.junit.Test
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class SettingsViewModelTest {
   @get:Rule
@@ -51,7 +54,7 @@ class SettingsViewModelTest {
     200,
     """{"version":1,"exportedAt":"2026-01-01T00:00:00.000Z","count":2,"links":[""" +
       """{"slug":"a","targetUrl":"https://example.com/a"},{"slug":"b","targetUrl":"https://example.com/b"}],""" +
-      """"pagination":{"limit":500,"hasMore":false}}""",
+      """"pagination":{"limit":1000,"hasMore":false}}""",
   )
 
   /** Bootstraps while the server is unreachable: authenticated, but with no principal (§5.1). */
@@ -172,63 +175,169 @@ class SettingsViewModelTest {
     assertNull(repo.session.value.connectivityError)
   }
 
+  /** The pre-check reports [total] links; then export pages come from [pages], by request number. */
+  private fun exportServer(total: Int = 2, pages: (Int) -> Reply = { exportReply }) {
+    val exportCalls = AtomicInteger()
+    http.handler = { rec ->
+      when (rec.path) {
+        FakeHttp.LINKS -> FakeHttp.linksTotal(total)
+        FakeHttp.EXPORT -> pages(exportCalls.getAndIncrement())
+        else -> FakeHttp.principal()
+      }
+    }
+  }
+
   @Test
-  fun export_writesTheJsonThroughTheDocumentStore_inTheViewModelScope() {
+  fun export_streamsEveryPageThroughAStagedWriter_andCommitsOnce() {
     val repo = offlineLaunch()
-    http.handler = { rec -> if (rec.path == FakeHttp.EXPORT) exportReply else FakeHttp.principal() }
+    exportServer(total = 3) { page -> if (page == 0) firstOfTwoPages else lastPage }
     val vm = SettingsViewModel(repo, docs)
 
-    vm.exportTo("content://out/links.json")
+    vm.exportTo(OUT)
     settle { !vm.uiState.value.isExporting && docs.written.isNotEmpty() }
 
-    val written = Json.parseToJsonElement(docs.written.getValue("content://out/links.json")).jsonObject
-    assertEquals(2, written["count"]!!.jsonPrimitive.int)
-    assertEquals("Exported 2 links.", vm.uiState.value.exportStatusMessage)
+    val written = docs.written.getValue(OUT)
+    val root = Json.parseToJsonElement(written).jsonObject
+    assertEquals(3, root["count"]!!.jsonPrimitive.int)
+    assertEquals("2026-01-01T00:00:00.000Z", root["exportedAt"]!!.jsonPrimitive.content)
+    assertEquals(
+      listOf("a", "b", "c"),
+      root["links"]!!.jsonArray.map { it.jsonObject["slug"]!!.jsonPrimitive.content },
+    )
+    assertNotNull("the export reads back as a v1 file", DynamicImporter.parseNativeV1FastPath(root))
+    assertEquals("Exported 3 links.", vm.uiState.value.exportStatusMessage)
+    assertTrue(docs.deleted.isEmpty())
+    assertEquals("1", http.calls(FakeHttp.LINKS).single().request.url.queryParameter("limit"))
+    assertEquals(listOf("1000", "1000"), http.calls(FakeHttp.EXPORT).map { it.request.url.queryParameter("limit") })
     val event = runBlocking { withTimeout(5_000) { vm.events.first() } }
     assertEquals(SettingsEvent.ShowMessage("Links exported to JSON"), event)
   }
 
   @Test
-  fun export_writeFailure_isReportedAndNothingIsWritten() {
+  fun export_reportsProgressAgainstThePreCheckedTotal() {
     val repo = offlineLaunch()
-    http.handler = { rec -> if (rec.path == FakeHttp.EXPORT) exportReply else FakeHttp.principal() }
-    docs.writeFailure = IOException("Disk full")
+    val secondPage = CountDownLatch(1)
+    exportServer(total = 3) { page ->
+      if (page == 0) {
+        firstOfTwoPages
+      } else {
+        secondPage.await(5, TimeUnit.SECONDS)
+        lastPage
+      }
+    }
     val vm = SettingsViewModel(repo, docs)
 
-    vm.exportTo("content://out/links.json")
-    settle { !vm.uiState.value.isExporting && vm.uiState.value.exportStatusMessage != "Fetching links…" }
+    vm.exportTo(OUT)
+    settle { vm.uiState.value.exportStatusMessage == "Fetched 2 of 3 links…" }
+    secondPage.countDown()
+    settle { !vm.uiState.value.isExporting }
 
-    assertEquals("Disk full", vm.uiState.value.exportStatusMessage)
-    assertTrue(docs.written.isEmpty())
+    assertEquals("Exported 3 links.", vm.uiState.value.exportStatusMessage)
   }
 
   @Test
-  fun export_cancelledByClearingTheViewModel_leavesNoStatusMessage() {
+  fun export_failureOnALaterPage_abortsAndDeletesTheDocument() {
+    val repo = offlineLaunch()
+    exportServer(total = 3) { page ->
+      if (page == 0) firstOfTwoPages else FakeHttp.error(429, "rate_limited", "Too many requests")
+    }
+    val vm = SettingsViewModel(repo, docs)
+
+    vm.exportTo(OUT)
+    settle { !vm.uiState.value.isExporting && docs.deleted.isNotEmpty() }
+
+    assertEquals("Too many requests", vm.uiState.value.exportStatusMessage)
+    assertTrue(docs.written.isEmpty())
+    assertEquals(listOf(OUT), docs.deleted)
+  }
+
+  @Test
+  fun export_overTheCap_failsAfterThePreCheck_andDeletesTheDocument() {
+    val repo = offlineLaunch()
+    exportServer(total = RedirectRepository.MAX_EXPORT_LINKS + 1)
+    val vm = SettingsViewModel(repo, docs)
+
+    vm.exportTo(OUT)
+    settle { !vm.uiState.value.isExporting && docs.deleted.isNotEmpty() }
+
+    assertEquals(RedirectRepository.EXPORT_TOO_LARGE_MESSAGE, vm.uiState.value.exportStatusMessage)
+    assertTrue(http.calls(FakeHttp.EXPORT).isEmpty())
+    assertTrue(docs.written.isEmpty())
+    assertEquals(listOf(OUT), docs.deleted)
+  }
+
+  @Test
+  fun export_writeFailure_isReportedAndNothingIsWritten() {
+    val repo = offlineLaunch()
+    exportServer()
+    docs.writeFailure = IOException("Disk full")
+    val vm = SettingsViewModel(repo, docs)
+
+    vm.exportTo(OUT)
+    settle { !vm.uiState.value.isExporting && vm.uiState.value.exportStatusMessage == "Disk full" }
+
+    assertTrue(docs.written.isEmpty())
+    assertEquals(listOf(OUT), docs.deleted)
+  }
+
+  @Test
+  fun export_openFailure_deletesTheDocumentWithoutFetching() {
+    val repo = offlineLaunch()
+    exportServer()
+    docs.openFailure = IOException("No space left")
+    val vm = SettingsViewModel(repo, docs)
+
+    vm.exportTo(OUT)
+    settle { !vm.uiState.value.isExporting && vm.uiState.value.exportStatusMessage == "No space left" }
+
+    assertTrue(http.calls(FakeHttp.LINKS).isEmpty())
+    assertTrue(docs.written.isEmpty())
+    assertEquals(listOf(OUT), docs.deleted)
+  }
+
+  @Test
+  fun export_cancelledByClearingTheViewModel_deletesTheDocument_andLeavesNoStatusMessage() {
     val repo = offlineLaunch()
     val entered = CountDownLatch(1)
     val release = CountDownLatch(1)
-    http.handler = { rec ->
-      if (rec.path == FakeHttp.EXPORT) {
+    exportServer { page ->
+      if (page == 0) {
         entered.countDown()
         release.await(5, TimeUnit.SECONDS)
-        exportReply
-      } else {
-        FakeHttp.principal()
       }
+      exportReply
     }
     val store = ViewModelStore()
     val vm = ViewModelProvider.create(store, viewModelFactory { initializer { SettingsViewModel(repo, docs) } })
       .get(SettingsViewModel::class)
 
-    vm.exportTo("content://out/links.json")
-    scheduler.runCurrent()
-    assertTrue(entered.await(5, TimeUnit.SECONDS))
+    vm.exportTo(OUT)
+    // The pre-check resumes on the test Main dispatcher, so keep advancing it until the first page is in flight.
+    settle { entered.count == 0L }
     assertNotNull(vm.uiState.value.exportStatusMessage)
     store.clear()
     release.countDown()
-    settle { !vm.uiState.value.isExporting }
+    settle { !vm.uiState.value.isExporting && docs.deleted.isNotEmpty() }
 
     assertNull("cancellation is not an export failure", vm.uiState.value.exportStatusMessage)
     assertTrue(docs.written.isEmpty())
+    assertEquals(listOf(OUT), docs.deleted)
+  }
+
+  private companion object {
+    const val OUT = "content://out/links.json"
+
+    val firstOfTwoPages = Reply(
+      200,
+      """{"version":1,"exportedAt":"2026-01-01T00:00:00.000Z","count":2,"links":[""" +
+        """{"slug":"a","targetUrl":"https://example.com/a"},{"slug":"b","targetUrl":"https://example.com/b"}],""" +
+        """"pagination":{"limit":1000,"nextCursor":"c1","hasMore":true}}""",
+    )
+
+    val lastPage = Reply(
+      200,
+      """{"version":1,"exportedAt":"2026-01-01T00:00:09.000Z","count":1,"links":[""" +
+        """{"slug":"c","targetUrl":"https://example.com/c"}],"pagination":{"limit":1000,"hasMore":false}}""",
+    )
   }
 }

@@ -65,5 +65,9 @@ class FakeHttp(@Volatile var handler: (Recorded) -> Reply = { Reply(404) }) : In
       Reply(code, """{"error":{"code":"$apiCode","message":"$message"}}""")
 
     val emptyLinks = Reply(200, """{"data":[],"pagination":{"total":0,"limit":20,"offset":0,"hasMore":false}}""")
+
+    /** A `limit=1` link list reporting [total] links, as the export pre-check reads it. */
+    fun linksTotal(total: Int): Reply =
+      Reply(200, """{"data":[],"pagination":{"total":$total,"limit":1,"offset":0,"hasMore":${total > 0}}}""")
   }
 }

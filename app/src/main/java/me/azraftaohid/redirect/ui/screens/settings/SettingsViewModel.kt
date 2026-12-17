@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -277,23 +278,15 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
 
   /**
    * Exports every link to the document at [uri] (§6.3). Runs in [viewModelScope], so it survives tab switches and
-   * rotation; the JSON is built on `Dispatchers.Default`.
+   * rotation. Each page is written to a staged file on `Dispatchers.IO` as it arrives, and the document is replaced
+   * only once every page has been written.
    */
   fun exportTo(uri: String) {
     if (exportJob?.isActive == true) return
     exportJob = viewModelScope.launch {
       _uiState.update { it.copy(isExporting = true, exportStatusMessage = "Fetching links…") }
       val result = try {
-        runSuspendCatching {
-          val export = repository.exportAll { fetched ->
-            _uiState.update { it.copy(exportStatusMessage = "Fetched $fetched links…") }
-          }
-          val json = withContext(Dispatchers.Default) { TransferUtils.buildExportJson(export.links, export.exportedAt) }
-          documents.writeText(uri, json).getOrElse { e ->
-            throw ExportWriteException(e.message ?: "Failed to write export file.")
-          }
-          export.links.size
-        }
+        runSuspendCatching { streamExport(uri) }
       } catch (e: CancellationException) {
         // Cancellation is not an export failure: no status message (§5.3).
         _uiState.update { it.copy(isExporting = false, exportStatusMessage = null) }
@@ -307,6 +300,51 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
       _events.send(SettingsEvent.ShowMessage(if (result.isSuccess) "Links exported to JSON" else message))
     }
   }
+
+  /**
+   * Streams the export into a staged copy of [uri] and commits it; returns the number of links written. Any failure
+   * or cancellation, including a session end that cancels this scope, aborts the staged copy, which also deletes the
+   * document the picker created, so no empty or truncated file is left behind.
+   */
+  private suspend fun streamExport(uri: String): Int {
+    var staged: DocumentStore.StagedWriter? = null
+    var committed = false
+    try {
+      val document = documents.openStagedWriter(uri)
+        .getOrElse { e -> throw ExportWriteException(e.message ?: "Failed to open the export file.") }
+        .also { staged = it }
+      val json = TransferUtils.ExportJsonWriter(document.writer)
+      var total: Int? = null
+      repository.exportAll(
+        onTotalKnown = { known ->
+          total = known
+          _uiState.update { it.copy(exportStatusMessage = exportProgress(fetched = 0, total = known)) }
+        },
+        onPage = { exportedAt, links, fetched ->
+          withContext(Dispatchers.IO) {
+            if (!json.isStarted) json.start(exportedAt)
+            json.append(links)
+          }
+          _uiState.update { it.copy(exportStatusMessage = exportProgress(fetched, total)) }
+        },
+      )
+      withContext(Dispatchers.IO) { json.finish() }
+      document.commit().getOrElse { e -> throw ExportWriteException(e.message ?: "Failed to write export file.") }
+      committed = true
+      return json.count
+    } finally {
+      if (!committed) {
+        withContext(NonCancellable) {
+          // Without a staged copy (open failed or was cancelled), only the picker's empty document is left.
+          val open = staged
+          if (open != null) open.abort() else documents.delete(uri)
+        }
+      }
+    }
+  }
+
+  private fun exportProgress(fetched: Int, total: Int?): String =
+    if (total != null && fetched <= total) "Fetched $fetched of $total links…" else "Fetched $fetched links…"
 
   private class ExportWriteException(message: String) : Exception(message)
 

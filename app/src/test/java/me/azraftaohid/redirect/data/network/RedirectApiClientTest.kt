@@ -396,7 +396,7 @@ class RedirectApiClientTest {
     runBlocking { api.exportLinksPage(config, cursor = "c2") }
     val url = http.recorded.single().request.url
     assertEquals("c2", url.queryParameter("cursor"))
-    assertEquals("500", url.queryParameter("limit"))
+    assertEquals("1000", url.queryParameter("limit"))
 
     runBlocking { api.exportLinksPage(config, cursor = null) }
     assertNull(http.recorded.last().request.url.queryParameter("cursor"))

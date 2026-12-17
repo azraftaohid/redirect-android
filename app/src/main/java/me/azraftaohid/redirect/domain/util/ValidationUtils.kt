@@ -16,7 +16,7 @@ object ValidationUtils {
   const val DEFAULT_SLUG_LENGTH = 6
   const val PAGE_SIZE = 20
   const val MAX_SEARCH_LENGTH = 200
-  const val EXPORT_DEFAULT_LIMIT = 500
+  const val EXPORT_MAX_LIMIT = 1000
   const val IMPORT_CHUNK_SIZE = 200
   const val KV_PROPAGATION_GRACE_MS = 60_000L
   private const val BASE62_ALPHABET =

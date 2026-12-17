@@ -223,7 +223,7 @@ class RedirectApiClient internal constructor(private val client: OkHttpClient, p
   suspend fun exportLinksPage(
     config: ServerConfig,
     cursor: String?,
-    limit: Int = ValidationUtils.EXPORT_DEFAULT_LIMIT,
+    limit: Int = ValidationUtils.EXPORT_MAX_LIMIT,
   ): LinksExportEnvelope {
     val params = linkedMapOf("limit" to limit.toString())
     if (cursor != null) params["cursor"] = cursor

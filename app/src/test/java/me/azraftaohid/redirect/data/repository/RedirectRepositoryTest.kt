@@ -717,47 +717,144 @@ class RedirectRepositoryTest {
     assertNull(repo.pendingImport.value)
   }
 
+  private data class DeliveredPage(val exportedAt: String, val slugs: List<String>, val fetched: Int)
+
+  private fun exportPage(exportedAt: String = "t", slugs: List<String> = emptyList(), nextCursor: String? = null) =
+    Reply(
+      200,
+      buildString {
+        append("""{"version":1,"exportedAt":"$exportedAt","count":${slugs.size},"links":[""")
+        slugs.joinTo(this, ",") { """{"slug":"$it","targetUrl":"https://example.com/$it"}""" }
+        append("""],"pagination":{"limit":1000,"nextCursor":""")
+        append(if (nextCursor == null) "null" else "\"$nextCursor\"")
+        append(""","hasMore":${nextCursor != null}}}""")
+      },
+    )
+
+  /** The page number a `c<n>` cursor asks for; the first page has none. */
+  private fun Recorded.exportPageNumber(): Int = request.url.queryParameter("cursor")?.removePrefix("c")?.toInt() ?: 0
+
+  private fun RedirectRepository.exportFailure(onPage: (DeliveredPage) -> Unit = {}): Exception? = try {
+    runBlocking { exportAll { at, links, fetched -> onPage(DeliveredPage(at, links.map { it.slug }, fetched)) } }
+    null
+  } catch (e: IllegalStateException) {
+    e
+  } catch (e: IOException) {
+    e
+  }
+
   @Test
-  fun exportAll_followsCursorOneAuthenticatedRequestPerPage() {
+  fun exportAll_preChecksTheTotal_thenStreamsEachPageAtTheMaxPageSize() {
     val (repo, _) = bootstrapWith(stale) { FakeHttp.principal() }
     http.handler = { rec ->
-      val page = rec.request.url.queryParameter("cursor")?.toInt() ?: 0
-      val more = page < 2
-      Reply(
-        200,
-        """{"version":1,"exportedAt":"t$page","count":1,
-          |"links":[{"slug":"s$page","targetUrl":"https://example.com/$page"}],
-          |"pagination":{"limit":500,"nextCursor":${if (more) "\"${page + 1}\"" else "null"},"hasMore":$more}}
-        """.trimMargin(),
-      )
+      if (rec.path == LINKS) {
+        FakeHttp.linksTotal(3)
+      } else {
+        val page = rec.exportPageNumber()
+        exportPage("t$page", listOf("s$page"), nextCursor = if (page < 2) "c${page + 1}" else null)
+      }
+    }
+    var total: Int? = null
+    val delivered = mutableListOf<DeliveredPage>()
+
+    val count = runBlocking {
+      repo.exportAll(onTotalKnown = { total = it }) { at, links, fetched ->
+        delivered += DeliveredPage(at, links.map { it.slug }, fetched)
+      }
     }
 
-    val export = runBlocking { repo.exportAll() }
+    assertEquals(3, count)
+    assertEquals(3, total)
+    // Every page carries the first page's exportedAt and the running count.
+    assertEquals(
+      listOf(
+        DeliveredPage("t0", listOf("s0"), 1),
+        DeliveredPage("t0", listOf("s1"), 2),
+        DeliveredPage("t0", listOf("s2"), 3),
+      ),
+      delivered,
+    )
+    assertEquals(listOf(LINKS, EXPORT, EXPORT, EXPORT), http.recorded.map { it.path }.filter { it != VERIFY })
+    assertEquals("1", http.calls(LINKS).single().request.url.queryParameter("limit"))
+    val exports = http.calls(EXPORT).map { it.request.url }
+    assertEquals(listOf(null, "c1", "c2"), exports.map { it.queryParameter("cursor") })
+    assertEquals(listOf("1000", "1000", "1000"), exports.map { it.queryParameter("limit") })
+  }
 
-    assertEquals(listOf("s0", "s1", "s2"), export.links.map { it.slug })
-    assertEquals("t0", export.exportedAt)
-    assertEquals(3, http.calls(EXPORT).size)
+  @Test
+  fun exportAll_preCheckOver100k_failsImmediatelyWithoutPaging() {
+    val (repo, _) = bootstrapWith(stale) { FakeHttp.principal() }
+    http.handler = { rec ->
+      if (rec.path == LINKS) FakeHttp.linksTotal(RedirectRepository.MAX_EXPORT_LINKS + 1) else exportPage()
+    }
+
+    val e = repo.exportFailure()
+
+    assertTrue(e is IllegalStateException)
+    assertEquals("Export exceeds 100,000 links", e?.message)
+    assertEquals(1, http.calls(LINKS).size)
+    assertEquals(0, http.calls(EXPORT).size)
+  }
+
+  @Test
+  fun exportAll_preCheckAtExactly100k_exports() {
+    val (repo, _) = bootstrapWith(stale) { FakeHttp.principal() }
+    http.handler = { rec ->
+      if (rec.path == LINKS) FakeHttp.linksTotal(RedirectRepository.MAX_EXPORT_LINKS) else exportPage()
+    }
+
+    assertNull(repo.exportFailure())
+    assertEquals(1, http.calls(EXPORT).size)
   }
 
   @Test
   fun exportAll_pastThePageCap_failsInsteadOfTruncating() {
     val (repo, _) = bootstrapWith(stale) { FakeHttp.principal() }
-    http.handler = {
-      Reply(
-        200,
-        """{"version":1,"exportedAt":"t","links":[],"pagination":{"limit":500,"nextCursor":"c","hasMore":true}}""",
-      )
+    http.handler = { rec ->
+      if (rec.path == LINKS) FakeHttp.linksTotal(0) else exportPage(nextCursor = "c${rec.exportPageNumber() + 1}")
     }
 
-    val e = try {
-      runBlocking { repo.exportAll() }
-      null
-    } catch (e: IllegalStateException) {
-      e
-    }
+    val e = repo.exportFailure()
 
+    assertTrue(e is IllegalStateException)
     assertEquals("Export exceeds 100,000 links", e?.message)
+    assertEquals(100, RedirectRepository.MAX_EXPORT_PAGES)
     assertEquals(RedirectRepository.MAX_EXPORT_PAGES, http.calls(EXPORT).size)
+  }
+
+  @Test
+  fun exportAll_repeatedCursor_failsImmediately() {
+    val (repo, _) = bootstrapWith(stale) { FakeHttp.principal() }
+    http.handler = { rec ->
+      if (rec.path == LINKS) FakeHttp.linksTotal(2) else exportPage(slugs = listOf("s"), nextCursor = "same")
+    }
+
+    val e = repo.exportFailure()
+
+    assertTrue(e is IOException)
+    assertEquals("The server repeated an export cursor. Export stopped.", e?.message)
+    assertEquals(listOf(null, "same"), http.calls(EXPORT).map { it.request.url.queryParameter("cursor") })
+  }
+
+  @Test
+  fun exportAll_pagesPastTheLinkCap_failBeforeThatPageIsDelivered() {
+    val (repo, _) = bootstrapWith(stale) { FakeHttp.principal() }
+    // The pre-check passed, but the server returns more links than it reported (or than the page limit allows).
+    val oversized = List(RedirectRepository.MAX_EXPORT_LINKS) { "s$it" }
+    http.handler = { rec ->
+      when {
+        rec.path == LINKS -> FakeHttp.linksTotal(1)
+        rec.exportPageNumber() == 0 -> exportPage(slugs = listOf("first"), nextCursor = "c1")
+        else -> exportPage(slugs = oversized)
+      }
+    }
+    val delivered = mutableListOf<DeliveredPage>()
+
+    val e = repo.exportFailure { delivered += it }
+
+    assertTrue(e is IllegalStateException)
+    assertEquals("Export exceeds 100,000 links", e?.message)
+    assertEquals(listOf(1), delivered.map { it.fetched })
   }
 
   private fun rotated(token: String) = Reply(

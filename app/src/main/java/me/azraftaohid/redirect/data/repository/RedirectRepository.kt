@@ -29,7 +29,6 @@ import me.azraftaohid.redirect.domain.model.LinkPatch
 import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.model.LinkSortOption
 import me.azraftaohid.redirect.domain.model.LinkStatsResponse
-import me.azraftaohid.redirect.domain.model.LinksExportEnvelope
 import me.azraftaohid.redirect.domain.model.PaginatedLinks
 import me.azraftaohid.redirect.domain.model.PendingImport
 import me.azraftaohid.redirect.domain.model.Principal
@@ -464,23 +463,38 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
   }
 
   /**
-   * Follows the export cursor, one [runAuthenticated] call per page. Fails rather than return a truncated export:
-   * past [MAX_EXPORT_PAGES] pages with "Export exceeds 100,000 links".
+   * Streams every link to [onPage] as it arrives, one [runAuthenticated] request per page of
+   * [ValidationUtils.EXPORT_MAX_LIMIT] links, and returns how many it delivered (§6.3, D25). A `limit=1` list request
+   * first rejects a library over [MAX_EXPORT_LINKS] without paging, then reports its size to [onTotalKnown].
+   * [onPage] gets the first page's `exportedAt` every time, plus the running link count.
+   *
+   * Fails rather than deliver a truncated export: with [EXPORT_TOO_LARGE_MESSAGE] past [MAX_EXPORT_LINKS] links or
+   * [MAX_EXPORT_PAGES] pages, and with an [IOException] on a missing or repeated cursor.
    */
-  suspend fun exportAll(onPageFetched: (fetched: Int) -> Unit = {}): LinksExportEnvelope {
-    val links = mutableListOf<ExportedLink>()
-    var exportedAt = ""
+  suspend fun exportAll(
+    onTotalKnown: (total: Int) -> Unit = {},
+    onPage: suspend (exportedAt: String, links: List<ExportedLink>, fetched: Int) -> Unit,
+  ): Int {
+    val total = listLinks(limit = 1).pagination.total
+    if (total > MAX_EXPORT_LINKS) throw IllegalStateException(EXPORT_TOO_LARGE_MESSAGE)
+    onTotalKnown(total)
+
+    val seenCursors = HashSet<String>()
+    var exportedAt: String? = null
+    var fetched = 0
     var cursor: String? = null
     repeat(MAX_EXPORT_PAGES) {
-      val page = runAuthenticated { cfg -> api.exportLinksPage(cfg, cursor) }
-      if (exportedAt.isEmpty()) exportedAt = page.exportedAt
-      links += page.links
-      onPageFetched(links.size)
-      if (page.pagination?.hasMore != true) {
-        return LinksExportEnvelope(exportedAt = exportedAt, count = links.size, links = links)
-      }
-      cursor = page.pagination.nextCursor?.takeIf { it.isNotBlank() }
+      val page = runAuthenticated { cfg -> api.exportLinksPage(cfg, cursor, limit = ValidationUtils.EXPORT_MAX_LIMIT) }
+      val startedAt = exportedAt ?: page.exportedAt.also { exportedAt = it }
+      fetched += page.links.size
+      // Links added since the pre-check, or a server ignoring the limit, must not push the export past the cap.
+      if (fetched > MAX_EXPORT_LINKS) throw IllegalStateException(EXPORT_TOO_LARGE_MESSAGE)
+      onPage(startedAt, page.links, fetched)
+      if (page.pagination?.hasMore != true) return fetched
+      val next = page.pagination.nextCursor?.takeIf { it.isNotBlank() }
         ?: throw IOException("The server reported more links but no cursor. Export stopped.")
+      if (!seenCursors.add(next)) throw IOException("The server repeated an export cursor. Export stopped.")
+      cursor = next
     }
     throw IllegalStateException(EXPORT_TOO_LARGE_MESSAGE)
   }
@@ -621,8 +635,11 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
     const val SESSION_CHANGED_MESSAGE = "The session ended before the change was saved."
     private const val CONNECTIVITY_FALLBACK_MESSAGE = "Could not reach the server."
 
-    /** 200 pages of [ValidationUtils.EXPORT_DEFAULT_LIMIT] (500) links: 100,000. */
-    const val MAX_EXPORT_PAGES = 200
+    /** The export ceiling, as [EXPORT_TOO_LARGE_MESSAGE] states it. */
+    const val MAX_EXPORT_LINKS = 100_000
+
+    /** 100 pages of [ValidationUtils.EXPORT_MAX_LIMIT] (1,000) links: [MAX_EXPORT_LINKS]. */
+    const val MAX_EXPORT_PAGES = MAX_EXPORT_LINKS / ValidationUtils.EXPORT_MAX_LIMIT
   }
 }
 
