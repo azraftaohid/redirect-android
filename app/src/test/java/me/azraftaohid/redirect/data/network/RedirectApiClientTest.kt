@@ -5,6 +5,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import me.azraftaohid.redirect.domain.model.AccessSessionExpiredException
+import me.azraftaohid.redirect.domain.model.CreateLinkRequest
+import me.azraftaohid.redirect.domain.model.CreateTokenRequest
+import me.azraftaohid.redirect.domain.model.ImportConflictMode
+import me.azraftaohid.redirect.domain.model.ImportLinkInput
 import me.azraftaohid.redirect.domain.model.LinkPatch
 import me.azraftaohid.redirect.domain.model.RedirectApiException
 import me.azraftaohid.redirect.domain.model.ServerConfig
@@ -16,6 +20,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.Closeable
+import java.io.IOException
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.Collections
+import kotlin.concurrent.thread
 
 class RedirectApiClientTest {
   private val http = FakeHttp()
@@ -54,6 +66,83 @@ class RedirectApiClientTest {
     val client = RedirectApiClient.defaultOkHttpClient()
     assertFalse(client.followRedirects)
     assertFalse(client.followSslRedirects)
+  }
+
+  @Test
+  fun defaultClient_keepsConnectionRetriesForGet() {
+    assertTrue(RedirectApiClient.defaultOkHttpClient().retryOnConnectionFailure)
+  }
+
+  @Test
+  fun mutatingCalls_areNeverResentAfterADroppedKeepAliveConnection() {
+    val calls: List<Pair<String, suspend RedirectApiClient.(ServerConfig) -> Unit>> = listOf(
+      "POST /api/v1/links" to { createLink(it, CreateLinkRequest(targetUrl = "https://example.com")) },
+      "POST /api/v1/tokens" to { createToken(it, CreateTokenRequest(name = "ci")) },
+      "POST /api/v1/tokens/initial/rotate" to { rotateInitialToken(it) },
+      "POST /api/v1/links/import" to {
+        importChunk(
+          it,
+          listOf(ImportLinkInput(slug = "abcd1234", targetUrl = "https://example.com")),
+          ImportConflictMode.SKIP,
+        )
+      },
+      "PATCH /api/v1/links/l1" to { patchLink(it, "l1", LinkPatch(title = null, hasTitle = true)) },
+      "DELETE /api/v1/links/l1" to { deleteLink(it, "l1") },
+      "DELETE /api/v1/tokens/t1" to { revokeToken(it, "t1") },
+      "DELETE /api/v1/tokens" to { revokeAllTokens(it) },
+    )
+    calls.forEach { (expected, call) ->
+      // Request 0 warms a keep-alive connection; every later request is read in full, then the socket is reset.
+      LoopbackServer(replyTo = { it == 0 }).use { server ->
+        val api = RedirectApiClient()
+        runBlocking { api.verifyAuth(server.config) }
+        failureOf<IOException> { api.call(server.config) }
+        assertEquals(expected, listOf("GET /api/v1/auth/verify", expected), server.requests)
+      }
+    }
+  }
+
+  @Test
+  fun get_isRetriedAfterADroppedKeepAliveConnection() {
+    LoopbackServer(replyTo = { it != 1 }).use { server ->
+      val api = RedirectApiClient()
+      runBlocking { api.verifyAuth(server.config) }
+      assertEquals("initial", runBlocking { api.verifyAuth(server.config) }.id)
+      assertEquals(List(3) { "GET /api/v1/auth/verify" }, server.requests)
+    }
+  }
+
+  @Test
+  fun pathIds_arePercentEncodedAsOneSegment() {
+    http.handler = { FakeHttp.error(404) }
+    val id = "a/b?c#d"
+    val encoded = "a%2Fb%3Fc%23d"
+    failureOf<RedirectApiException> { api.patchLink(config, id, LinkPatch(title = "t")) }
+    failureOf<RedirectApiException> { api.deleteLink(config, id) }
+    failureOf<RedirectApiException> { api.getLinkStats(config, id, days = 7) }
+    failureOf<RedirectApiException> { api.revokeToken(config, id) }
+
+    assertEquals(
+      listOf(
+        "PATCH /api/v1/links/$encoded",
+        "DELETE /api/v1/links/$encoded",
+        "GET /api/v1/links/$encoded/stats",
+        "DELETE /api/v1/tokens/$encoded",
+      ),
+      http.recorded.map { "${it.request.method} ${it.path}" },
+    )
+    http.recorded.forEach { assertTrue(id in it.request.url.pathSegments) }
+    val statsUrl = http.recorded[2].request.url
+    assertEquals(setOf("days"), statsUrl.queryParameterNames)
+    assertNull(statsUrl.fragment)
+  }
+
+  @Test
+  fun dotAndEmptyPathIds_areRejectedBeforeSending() {
+    listOf("", ".", "..").forEach { id ->
+      failureOf<IllegalArgumentException> { api.deleteLink(config, id) }
+    }
+    assertTrue(http.recorded.isEmpty())
   }
 
   @Test
@@ -176,4 +265,60 @@ class RedirectApiClientTest {
     runBlocking { api.exportLinksPage(config, cursor = null) }
     assertNull(http.recorded.last().request.url.queryParameter("cursor"))
   }
+}
+
+/**
+ * A real HTTP/1.1 server on a loopback port (no MockWebServer). It records each request line and answers request
+ * number `n` with a principal only when [replyTo] returns true; otherwise it resets the socket without replying.
+ */
+private class LoopbackServer(private val replyTo: (Int) -> Boolean) : Closeable {
+  private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+  val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
+  val config = ServerConfig(baseUrl = "http://127.0.0.1:${socket.localPort}", apiToken = "tok")
+
+  init {
+    thread(isDaemon = true) {
+      while (true) {
+        val conn = try {
+          socket.accept()
+        } catch (_: IOException) {
+          break
+        }
+        conn.use(::serve)
+      }
+    }
+  }
+
+  private fun serve(conn: Socket) {
+    val input = conn.getInputStream().buffered()
+    while (true) {
+      val head = generateSequence { input.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+      if (head.isEmpty()) return
+      val length = head.firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }?.substringAfter(':')
+      input.readNBytes(length?.trim()?.toInt() ?: 0)
+      val index = requests.size
+      requests += head.first().substringBeforeLast(" ")
+      if (!replyTo(index)) {
+        conn.setSoLinger(true, 0) // RST: the request reached the server, the reply is lost.
+        return
+      }
+      val body = """{"principal":{"kind":"initial","id":"initial","name":"Test"}}"""
+      val head200 = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n"
+      conn.getOutputStream().write("$head200$body".toByteArray())
+    }
+  }
+
+  /** One CRLF-terminated line, or null at end of stream. */
+  private fun InputStream.readLine(): String? {
+    val line = StringBuilder()
+    while (true) {
+      when (val b = read()) {
+        -1 -> return line.takeIf { it.isNotEmpty() }?.toString()
+        '\n'.code -> return line.toString().removeSuffix("\r")
+        else -> line.append(b.toChar())
+      }
+    }
+  }
+
+  override fun close() = socket.close()
 }

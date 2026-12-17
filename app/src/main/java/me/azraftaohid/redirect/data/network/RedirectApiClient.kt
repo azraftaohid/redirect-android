@@ -41,6 +41,13 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()) {
+  /**
+   * Shares [client]'s pool, dispatcher, timeouts, redirect policy, and interceptors, but never silently resends a
+   * request after a connection failure. Used for every non-GET call: a resent POST/PATCH/DELETE can duplicate a link,
+   * mint a second token, or replay a rotated token and end the session.
+   */
+  private val noRetryClient: OkHttpClient = client.newBuilder().retryOnConnectionFailure(false).build()
+
   private val json = Json {
     ignoreUnknownKeys = true
     explicitNulls = false
@@ -57,7 +64,7 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
       cfAccessClientId = cfAccessClientId.trim(),
       cfAccessClientSecret = cfAccessClientSecret.trim(),
     )
-    val url = buildUrl(config.baseUrl, "/api/v1/auth/verify")
+    val url = buildUrl(config.baseUrl, apiPath("auth", "verify"))
     val req = Request.Builder()
       .url(url)
       .get()
@@ -82,7 +89,7 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     val res = executeJson(
       config = config,
       method = "GET",
-      path = "/api/v1/auth/verify",
+      path = apiPath("auth", "verify"),
       deserializer = VerifyAuthResponse.serializer(),
     )
     return res.principal
@@ -113,7 +120,7 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     return executeJson(
       config = config,
       method = "GET",
-      path = "/api/v1/links",
+      path = apiPath("links"),
       queryParams = params,
       deserializer = PaginatedLinks.serializer(),
     )
@@ -124,7 +131,7 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     return executeJson(
       config = config,
       method = "POST",
-      path = "/api/v1/links",
+      path = apiPath("links"),
       body = bodyStr.toRequestBody(jsonMediaType),
       deserializer = LinkRecord.serializer(),
     )
@@ -135,7 +142,7 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     return executeJson(
       config = config,
       method = "PATCH",
-      path = "/api/v1/links/$id",
+      path = apiPath("links", id),
       body = bodyStr.toRequestBody(jsonMediaType),
       deserializer = LinkRecord.serializer(),
     )
@@ -144,14 +151,14 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
   suspend fun deleteLink(config: ServerConfig, id: String): DeleteResult = executeJson(
     config = config,
     method = "DELETE",
-    path = "/api/v1/links/$id",
+    path = apiPath("links", id),
     deserializer = DeleteResult.serializer(),
   )
 
   suspend fun getLinkStats(config: ServerConfig, id: String, days: Int): LinkStatsResponse = executeJson(
     config = config,
     method = "GET",
-    path = "/api/v1/links/$id/stats",
+    path = apiPath("links", id, "stats"),
     queryParams = mapOf("days" to days.toString()),
     deserializer = LinkStatsResponse.serializer(),
   )
@@ -159,7 +166,7 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
   suspend fun listTokens(config: ServerConfig): List<TokenInfo> = executeJson(
     config = config,
     method = "GET",
-    path = "/api/v1/tokens",
+    path = apiPath("tokens"),
     deserializer = TokensListResponse.serializer(),
   ).data
 
@@ -168,7 +175,7 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     return executeJson(
       config = config,
       method = "POST",
-      path = "/api/v1/tokens",
+      path = apiPath("tokens"),
       body = bodyStr.toRequestBody(jsonMediaType),
       deserializer = CreateTokenResponse.serializer(),
     )
@@ -177,21 +184,21 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
   suspend fun revokeToken(config: ServerConfig, id: String): DeleteResult = executeJson(
     config = config,
     method = "DELETE",
-    path = "/api/v1/tokens/$id",
+    path = apiPath("tokens", id),
     deserializer = DeleteResult.serializer(),
   )
 
   suspend fun revokeAllTokens(config: ServerConfig): RevokeAllTokensResponse = executeJson(
     config = config,
     method = "DELETE",
-    path = "/api/v1/tokens",
+    path = apiPath("tokens"),
     deserializer = RevokeAllTokensResponse.serializer(),
   )
 
   suspend fun rotateInitialToken(config: ServerConfig): RotateInitialTokenResponse = executeJson(
     config = config,
     method = "POST",
-    path = "/api/v1/tokens/initial/rotate",
+    path = apiPath("tokens", "initial", "rotate"),
     body = ByteArray(0).toRequestBody(null),
     deserializer = RotateInitialTokenResponse.serializer(),
   )
@@ -207,7 +214,7 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     return executeJson(
       config = config,
       method = "GET",
-      path = "/api/v1/links/export",
+      path = apiPath("links", "export"),
       queryParams = params,
       deserializer = LinksExportEnvelope.serializer(),
     )
@@ -226,7 +233,7 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     return executeJson(
       config = config,
       method = "POST",
-      path = "/api/v1/links/import",
+      path = apiPath("links", "import"),
       body = reqBody.toRequestBody(jsonMediaType),
       deserializer = ImportLinksResponse.serializer(),
     )
@@ -235,7 +242,7 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
   private suspend fun <T> executeJson(
     config: ServerConfig,
     method: String,
-    path: String,
+    path: List<String>,
     queryParams: Map<String, String> = emptyMap(),
     body: RequestBody? = null,
     deserializer: DeserializationStrategy<T>,
@@ -258,7 +265,8 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
       else -> builder.method(method, body)
     }
 
-    client.newCall(builder.build()).execute().use { response ->
+    val caller = if (method == "GET") client else noRetryClient
+    caller.newCall(builder.build()).execute().use { response ->
       diagnoseNonJson(response)
       val rawBody = response.body.string()
       if (!response.isSuccessful) {
@@ -312,11 +320,19 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     }
   }
 
-  private fun buildUrl(baseUrl: String, path: String, queryParams: Map<String, String> = emptyMap()): String {
+  /** `/api/v1/` followed by [segments]. Each segment is percent-encoded as exactly one path segment by [buildUrl]. */
+  private fun apiPath(vararg segments: String): List<String> = listOf("api", "v1", *segments)
+
+  private fun buildUrl(baseUrl: String, path: List<String>, queryParams: Map<String, String> = emptyMap()): String {
     val normalized = ValidationUtils.normalizeServerBaseUrl(baseUrl)
-    val parsed = "$normalized$path".toHttpUrlOrNull()
+    val parsed = normalized.toHttpUrlOrNull()
       ?: throw IllegalArgumentException("Invalid server URL: $baseUrl")
     val builder = parsed.newBuilder()
+    path.forEach { segment ->
+      // OkHttp resolves "." and ".." instead of encoding them, so they could never stay one segment.
+      require(segment.isNotEmpty() && segment != "." && segment != "..") { "Invalid path segment: \"$segment\"" }
+      builder.addPathSegment(segment)
+    }
     queryParams.forEach { (k, v) -> builder.addQueryParameter(k, v) }
     return builder.build().toString()
   }

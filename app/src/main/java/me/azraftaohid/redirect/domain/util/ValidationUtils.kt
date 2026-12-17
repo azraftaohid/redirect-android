@@ -44,6 +44,9 @@ object ValidationUtils {
   fun validateServerBaseUrl(raw: String): String? {
     val normalized = normalizeServerBaseUrl(raw)
     if (normalized.isEmpty()) return "Server URL is required."
+    if (UNSAFE_URL_CHARS_REGEX.containsMatchIn(normalized)) {
+      return "Server URL must not contain spaces or control characters."
+    }
     val uri = try {
       URI(normalized)
     } catch (_: Exception) {
@@ -55,6 +58,16 @@ object ValidationUtils {
     }
     if (uri.host.isNullOrBlank()) {
       return "Server URL must include a valid hostname."
+    }
+    // API paths are appended to the base URL, so anything after the path would misroute or leak into every request.
+    if (uri.rawUserInfo != null) {
+      return "Server URL must not include a username or password."
+    }
+    if (uri.rawQuery != null) {
+      return "Server URL must not include a query string (?…)."
+    }
+    if (uri.rawFragment != null) {
+      return "Server URL must not include a fragment (#…)."
     }
     return null
   }

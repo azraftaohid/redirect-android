@@ -3,6 +3,7 @@ package me.azraftaohid.redirect.domain.util
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ValidationUtilsTest {
@@ -18,6 +19,37 @@ class ValidationUtilsTest {
     assertNull(
       ValidationUtils.validateTargetUrl("https://docs.example.org/path", "https://go.example.com"),
     )
+  }
+
+  @Test
+  fun serverBaseUrl_acceptsHttpAndHttpsForAnyHostAndPort() {
+    listOf(
+      "http://127.0.0.1:5173",
+      "https://go.example.com",
+      "go.example.com/",
+      "http://[::1]:8787",
+      "https://[2001:db8::1]/",
+      "https://go.example.com/prefix",
+    ).forEach { assertNull(it, ValidationUtils.validateServerBaseUrl(it)) }
+  }
+
+  @Test
+  fun serverBaseUrl_rejectsQueryFragmentUserinfoAndControlChars() {
+    mapOf(
+      "http://go.example.com?a=1" to "query string",
+      "https://go.example.com/?" to "query string",
+      "go.example.com#top" to "fragment",
+      "https://go.example.com/#" to "fragment",
+      "https://user:pass@go.example.com" to "username or password",
+      "user@go.example.com" to "username or password",
+      "https://go.example.com/a b" to "spaces or control characters",
+      "https://go.example\t.com" to "spaces or control characters",
+      "https://go.example.com\u0000.evil" to "spaces or control characters",
+      "https://go.example.com/a\u2028b" to "spaces or control characters",
+    ).forEach { (url, reason) ->
+      val error = ValidationUtils.validateServerBaseUrl(url)
+      assertTrue("$url -> $error", error.orEmpty().contains(reason))
+    }
   }
 
   @Test
