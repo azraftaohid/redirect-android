@@ -496,7 +496,7 @@ fun DashboardScreen(
             ) {
               OutlinedButton(
                 onClick = { viewModel.previousPage() },
-                enabled = uiState.offset > 0,
+                enabled = uiState.offset > 0 && !uiState.isFetching,
                 modifier = Modifier.testTag("pagination_prev_button"),
               ) {
                 Text(stringResource(R.string.links_previous))
@@ -508,7 +508,7 @@ fun DashboardScreen(
               )
               OutlinedButton(
                 onClick = { viewModel.nextPage() },
-                enabled = uiState.hasMore,
+                enabled = uiState.hasMore && !uiState.isFetching,
                 modifier = Modifier.testTag("pagination_next_button"),
               ) {
                 Text(stringResource(R.string.links_next))

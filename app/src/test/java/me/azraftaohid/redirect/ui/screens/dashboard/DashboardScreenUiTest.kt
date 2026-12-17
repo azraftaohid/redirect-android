@@ -2,6 +2,8 @@ package me.azraftaohid.redirect.ui.screens.dashboard
 
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -23,6 +25,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -81,5 +85,51 @@ class DashboardScreenUiTest {
     }
     composeRule.onNodeWithTag("active_tag_filter_chip").assertIsDisplayed()
     composeRule.assertActionableNodesLabeled()
+  }
+
+  @Test
+  fun paginationButtons_areDisabledWhileAPageLoads() {
+    val total = 60
+    val latch = CountDownLatch(1)
+    http.handler = { rec ->
+      if (rec.path == FakeHttp.LINKS) {
+        val offset = rec.request.url.queryParameter("offset")!!.toInt()
+        if (offset == 40) latch.await(5, TimeUnit.SECONDS)
+        val page = if (offset == 0) slugs else listOf("p$offset")
+        Reply(
+          200,
+          """{"data":[${page.joinToString(",") { sampleLinkJson(it) }}],""" +
+            """"pagination":{"total":$total,"limit":20,"offset":$offset,"hasMore":${offset + 20 < total}}}""",
+        )
+      } else {
+        FakeHttp.principal()
+      }
+    }
+    try {
+      setDashboard()
+      val list = composeRule.onNodeWithTag("dashboard_links_list")
+      list.performScrollToNode(hasTestTag("pagination_next_button"))
+      composeRule.onNodeWithTag("pagination_next_button").assertIsEnabled().performClick()
+      composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("link_card_p20").fetchSemanticsNodes().isNotEmpty() }
+
+      list.performScrollToNode(hasTestTag("pagination_next_button"))
+      composeRule.onNodeWithTag("pagination_prev_button").assertIsEnabled()
+      composeRule.onNodeWithTag("pagination_next_button").performClick()
+      composeRule.waitUntil(5_000) {
+        http.calls(FakeHttp.LINKS).any { it.request.url.queryParameter("offset") == "40" }
+      }
+      composeRule.waitForIdle()
+
+      composeRule.onNodeWithTag("pagination_prev_button").assertIsNotEnabled()
+      composeRule.onNodeWithTag("pagination_next_button").assertIsNotEnabled()
+      composeRule.assertActionableNodesLabeled()
+
+      latch.countDown()
+      composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("link_card_p40").fetchSemanticsNodes().isNotEmpty() }
+      list.performScrollToNode(hasTestTag("pagination_prev_button"))
+      composeRule.onNodeWithTag("pagination_prev_button").assertIsEnabled()
+    } finally {
+      latch.countDown()
+    }
   }
 }

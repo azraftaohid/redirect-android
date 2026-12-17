@@ -17,9 +17,14 @@ import me.azraftaohid.redirect.testing.Recorded
 import me.azraftaohid.redirect.testing.Reply
 import me.azraftaohid.redirect.testing.awaitCondition
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class DashboardViewModelTest {
   @get:Rule
@@ -46,8 +51,23 @@ class DashboardViewModelTest {
     )
   }
 
+  /** A list request at this offset waits for the latch before it is answered. */
+  @Volatile private var gate: Pair<String, CountDownLatch>? = null
+
+  /** A list request at this offset fails with a 500. */
+  @Volatile private var failOffset: String? = null
+
   private fun handle(rec: Recorded): Reply = when {
-    rec.path == FakeHttp.LINKS && rec.request.method == "GET" -> listReply(rec)
+    rec.path == FakeHttp.LINKS && rec.request.method == "GET" -> {
+      val offset = rec.request.url.queryParameter("offset")
+      gate?.let { (at, latch) -> if (offset == at) latch.await(5, TimeUnit.SECONDS) }
+      if (offset == failOffset) FakeHttp.error(500, message = "Server error") else listReply(rec)
+    }
+
+    rec.path.startsWith("${FakeHttp.LINKS}/") && rec.request.method == "PATCH" -> {
+      gate?.let { (at, latch) -> if (at == "patch") latch.await(5, TimeUnit.SECONDS) }
+      Reply(200, linkJson(rec.path.substringAfterLast('/').removePrefix("id-")))
+    }
 
     rec.path == FakeHttp.LINKS && rec.request.method == "POST" -> {
       serverLinks = listOf("new") + serverLinks
@@ -74,7 +94,7 @@ class DashboardViewModelTest {
 
   private fun DashboardViewModel.settle() = awaitUntil {
     val s = uiState.value
-    !s.isLoading && !s.isRefreshing && !s.isFormSubmitting && !s.isDeleting && !s.isQuickShortening
+    !s.isLoading && !s.isFetching && !s.isRefreshing && !s.isFormSubmitting && !s.isDeleting && !s.isQuickShortening
   }
 
   private fun awaitUntil(condition: () -> Boolean) = awaitCondition("dashboard did not reach the expected state") {
@@ -151,6 +171,129 @@ class DashboardViewModelTest {
 
     assertEquals(0, vm.uiState.value.offset)
     assertEquals(20, vm.uiState.value.links.size)
+  }
+
+  /** Pages forward to [offset], waiting for each page. */
+  private fun DashboardViewModel.pageTo(offset: Int) {
+    while (uiState.value.offset < offset) {
+      val next = uiState.value.offset + ValidationUtils.PAGE_SIZE
+      nextPage()
+      awaitUntil { uiState.value.offset == next && !uiState.value.isFetching }
+    }
+  }
+
+  @Test
+  fun rapidNextTaps_whileAPageLoads_sendOneRequest_andDoNotOvershoot() {
+    serverLinks = (0 until 99).map { "s$it" }
+    val vm = viewModel()
+    vm.loadInitialIfNeeded()
+    vm.settle()
+    val latch = CountDownLatch(1)
+    gate = "20" to latch
+
+    vm.nextPage()
+    assertTrue("the load is visible before the coroutine runs", vm.uiState.value.isFetching)
+    vm.nextPage()
+    awaitUntil { listRequests().size == 2 }
+    repeat(4) { vm.nextPage() }
+    vm.previousPage()
+    assertEquals("the offset moves only when the page arrives", 0, vm.uiState.value.offset)
+    latch.countDown()
+    vm.settle()
+    drain()
+
+    assertEquals(listOf("0", "20"), listRequests().map { it.request.url.queryParameter("offset") })
+    assertEquals(ValidationUtils.PAGE_SIZE, vm.uiState.value.offset)
+    assertEquals("s20", vm.uiState.value.links.first().slug)
+  }
+
+  @Test
+  fun failedNextPage_keepsTheOffsetOfTheShownLinks_andReenablesPaging() {
+    serverLinks = (0 until 25).map { "s$it" }
+    val vm = viewModel()
+    vm.loadInitialIfNeeded()
+    vm.settle()
+    failOffset = "20"
+
+    vm.nextPage()
+    vm.settle()
+
+    val failed = vm.uiState.value
+    assertNotNull(failed.error)
+    assertEquals(0, failed.offset)
+    assertEquals("s0", failed.links.first().slug)
+    assertFalse(failed.isFetching)
+
+    failOffset = null
+    vm.nextPage()
+    vm.settle()
+    assertEquals(ValidationUtils.PAGE_SIZE, vm.uiState.value.offset)
+    assertEquals("s20", vm.uiState.value.links.first().slug)
+    assertNull(vm.uiState.value.error)
+  }
+
+  @Test
+  fun refreshDeepInTheList_afterRemoteDeletes_jumpsToTheNewLastPage() {
+    serverLinks = (0 until 200).map { "s$it" }
+    val vm = viewModel()
+    vm.loadInitialIfNeeded()
+    vm.settle()
+    vm.pageTo(180)
+    val before = listRequests().size
+    serverLinks = (0 until 45).map { "s$it" }
+
+    vm.refresh()
+    vm.settle()
+    drain()
+
+    val after = listRequests().drop(before).map { it.request.url.queryParameter("offset") }
+    assertEquals("one jump, not one request per page", listOf("180", "40"), after)
+    assertEquals(40, vm.uiState.value.offset)
+    assertEquals(listOf("s40", "s41", "s42", "s43", "s44"), vm.uiState.value.links.map { it.slug })
+    assertFalse(vm.uiState.value.hasMore)
+  }
+
+  @Test
+  fun refreshDeepInTheList_whenEverythingWasDeleted_showsTheEmptyStateInOneRequest() {
+    serverLinks = (0 until 200).map { "s$it" }
+    val vm = viewModel()
+    vm.loadInitialIfNeeded()
+    vm.settle()
+    vm.pageTo(180)
+    val before = listRequests().size
+    serverLinks = emptyList()
+
+    vm.refresh()
+    vm.settle()
+    drain()
+
+    assertEquals(1, listRequests().size - before)
+    val state = vm.uiState.value
+    assertEquals(0, state.offset)
+    assertEquals(0, state.total)
+    assertTrue(state.links.isEmpty())
+    assertFalse(state.hasMore)
+    assertNull(state.error)
+  }
+
+  @Test
+  fun toggleLinkActive_twiceBeforeThePatchFinishes_sendsOnePatch() {
+    val vm = viewModel()
+    vm.loadInitialIfNeeded()
+    vm.settle()
+    val link = vm.uiState.value.links.first()
+    val latch = CountDownLatch(1)
+    gate = "patch" to latch
+
+    vm.toggleLinkActive(link, nextActive = false)
+    assertTrue(link.id in vm.uiState.value.togglingIds)
+    vm.toggleLinkActive(link, nextActive = false)
+    latch.countDown()
+    awaitUntil { vm.uiState.value.togglingIds.isEmpty() }
+    vm.settle()
+    drain()
+
+    assertEquals(1, http.recorded.count { it.request.method == "PATCH" })
   }
 
   @Test

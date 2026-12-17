@@ -2,6 +2,7 @@ package me.azraftaohid.redirect.ui.screens.dashboard
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.domain.model.CreateLinkRequest
@@ -26,7 +28,10 @@ data class DashboardUiState(
   val total: Int = 0,
   val offset: Int = 0,
   val hasMore: Boolean = false,
+  /** Only the initial empty-list spinner; page and filter loads keep the current list on screen. */
   val isLoading: Boolean = true,
+  /** Any list request in flight; blocks paging until it settles. */
+  val isFetching: Boolean = false,
   val isRefreshing: Boolean = false,
   val error: String? = null,
   val quickUrl: String = "",
@@ -176,23 +181,26 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
     fetchLinks(isRefresh = false, searchOverride = "")
   }
 
+  // Paging never supersedes a load: the offset moves only when the new page arrives.
+  private fun isPagingBlocked(state: DashboardUiState): Boolean =
+    state.isFetching || state.isLoading || state.isRefreshing || fetchJob?.isActive == true
+
   fun nextPage() {
     val state = _uiState.value
-    if (!state.hasMore) return
-    _uiState.update { it.copy(offset = state.offset + ValidationUtils.PAGE_SIZE) }
-    fetchLinks(isRefresh = false)
+    if (isPagingBlocked(state) || !state.hasMore) return
+    fetchLinks(isRefresh = false, offsetOverride = state.offset + ValidationUtils.PAGE_SIZE)
   }
 
   fun previousPage() {
     val state = _uiState.value
-    if (state.offset <= 0) return
-    _uiState.update { it.copy(offset = maxOf(0, state.offset - ValidationUtils.PAGE_SIZE)) }
-    fetchLinks(isRefresh = false)
+    if (isPagingBlocked(state) || state.offset <= 0) return
+    fetchLinks(isRefresh = false, offsetOverride = maxOf(0, state.offset - ValidationUtils.PAGE_SIZE))
   }
 
   fun toggleLinkActive(link: LinkRecord, nextActive: Boolean) {
+    if (link.id in _uiState.value.togglingIds) return
+    _uiState.update { it.copy(togglingIds = it.togglingIds + link.id) }
     viewModelScope.launch {
-      _uiState.update { it.copy(togglingIds = it.togglingIds + link.id) }
       runSuspendCatching {
         repository.patchLink(id = link.id, patch = LinkPatch(isActive = nextActive, hasIsActive = true))
       }
@@ -314,19 +322,29 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
     }
   }
 
-  private fun fetchLinks(isRefresh: Boolean, searchOverride: String? = null) {
+  private fun fetchLinks(isRefresh: Boolean, searchOverride: String? = null, offsetOverride: Int? = null) {
     fetchJob?.cancel()
     val state = _uiState.value
     val effectiveSearch = searchOverride ?: state.searchQuery
-    fetchJob = viewModelScope.launch {
-      _uiState.update {
-        it.copy(
-          isLoading = !isRefresh && it.links.isEmpty(),
-          isRefreshing = isRefresh,
-          error = null,
-        )
+    // Set before launching, so a second tap in the same frame already sees the load.
+    _uiState.update {
+      it.copy(
+        isFetching = true,
+        isLoading = !isRefresh && it.links.isEmpty(),
+        isRefreshing = isRefresh,
+        error = null,
+      )
+    }
+    // Lazy: fetchJob must name this job before its body can run (Main.immediate runs it inline).
+    val newJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      val job = coroutineContext.job
+
+      // A superseded job must not clear the flags of the job that replaced it.
+      fun commit(transform: (DashboardUiState) -> DashboardUiState) {
+        if (fetchJob === job) _uiState.update(transform)
       }
-      var offset = state.offset
+
+      var offset = offsetOverride ?: state.offset
       while (true) {
         val result = runSuspendCatching {
           repository.listLinks(
@@ -339,22 +357,48 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
           )
         }
         val res = result.getOrElse { e ->
-          _uiState.update {
-            it.copy(isLoading = false, isRefreshing = false, error = e.message ?: "Failed to load links.")
+          commit {
+            it.copy(
+              isFetching = false,
+              isLoading = false,
+              isRefreshing = false,
+              error = e.message ?: "Failed to load links.",
+            )
           }
           return@launch
         }
         if (res.data.isEmpty() && offset > 0) {
-          // For example a delete emptied the last page: step back one page.
-          offset = maxOf(0, offset - ValidationUtils.PAGE_SIZE)
-          continue
+          // For example links were deleted: show the empty state, or jump straight to the new last page.
+          val total = res.pagination.total
+          if (total <= 0) {
+            commit {
+              it.copy(
+                links = emptyList(),
+                total = 0,
+                offset = 0,
+                hasMore = false,
+                isFetching = false,
+                isLoading = false,
+                isRefreshing = false,
+                error = null,
+              )
+            }
+            return@launch
+          }
+          val lastPageOffset = ((total - 1) / ValidationUtils.PAGE_SIZE) * ValidationUtils.PAGE_SIZE
+          // Strictly decreasing, so a server that reports empty data below its total cannot loop forever.
+          if (lastPageOffset < offset) {
+            offset = lastPageOffset
+            continue
+          }
         }
-        _uiState.update {
+        commit {
           it.copy(
             links = res.data,
             total = res.pagination.total,
             offset = res.pagination.offset,
             hasMore = res.pagination.hasMore,
+            isFetching = false,
             isLoading = false,
             isRefreshing = false,
             error = null,
@@ -363,5 +407,7 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
         return@launch
       }
     }
+    fetchJob = newJob
+    newJob.start()
   }
 }
