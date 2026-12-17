@@ -175,6 +175,136 @@ class SettingsViewModelTest {
     assertNull(repo.session.value.connectivityError)
   }
 
+  private fun tokenGets() = http.calls("/api/v1/tokens").filter { it.request.method == "GET" }
+
+  /** Known `initial` principal; the first token-list GET blocks until [release], later ones answer at once. */
+  private fun blockingTokensServer(entered: CountDownLatch, release: CountDownLatch): RedirectRepository {
+    val repo = offlineLaunch()
+    val gets = AtomicInteger()
+    http.handler = { rec ->
+      when {
+        rec.path == "/api/v1/tokens" && rec.request.method == "POST" -> Reply(
+          200,
+          """{"id":"tok-new","name":"CI","createdAt":"2026-01-01T00:00:00.000Z","preview":"rdir_…new",""" +
+            """"token":"rdir_secret"}""",
+        )
+
+        rec.path == "/api/v1/tokens" -> {
+          if (gets.incrementAndGet() == 1) {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+          }
+          tokensReply
+        }
+
+        rec.path == "/api/v1/tokens/tok-b" -> Reply(200, """{"deleted":true,"id":"tok-b"}""")
+
+        else -> FakeHttp.principal(kind = "initial", id = "tok-a")
+      }
+    }
+    runBlocking { repo.refreshPrincipal() }
+    return repo
+  }
+
+  @Test
+  fun refreshTokens_manualTapsWhileLoading_areIgnored() {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val repo = blockingTokensServer(entered, release)
+    val vm = SettingsViewModel(repo, docs)
+
+    vm.refreshTokens()
+    assertTrue("loading is set before the request starts", vm.uiState.value.isLoadingTokens)
+    vm.refreshTokens()
+    scheduler.advanceUntilIdle()
+    assertTrue(entered.await(5, TimeUnit.SECONDS))
+    vm.refreshTokens()
+    vm.refreshTokens()
+    release.countDown()
+    settle { !vm.uiState.value.isLoadingTokens && vm.uiState.value.tokens.isNotEmpty() }
+    assertEquals(1, tokenGets().size)
+
+    // Once the load has finished, a tap refreshes again.
+    vm.refreshTokens()
+    settle { !vm.uiState.value.isLoadingTokens && tokenGets().size == 2 }
+    assertEquals(2, tokenGets().size)
+  }
+
+  @Test
+  fun createToken_refreshesEvenWhileAManualLoadIsRunning() {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val repo = blockingTokensServer(entered, release)
+    val vm = SettingsViewModel(repo, docs)
+    try {
+      vm.refreshTokens()
+      scheduler.advanceUntilIdle()
+      assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+      vm.createToken("CI", null)
+      settle { vm.uiState.value.revealedToken != null && tokenGets().size == 2 }
+      settle { !vm.uiState.value.isLoadingTokens }
+      assertEquals("the post-mutation refresh is not dropped", 2, tokenGets().size)
+      assertEquals(listOf("initial"), vm.uiState.value.tokens.map { it.id })
+    } finally {
+      release.countDown()
+    }
+  }
+
+  @Test
+  fun confirmRevoke_refreshesEvenWhileAManualLoadIsRunning() {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val repo = blockingTokensServer(entered, release)
+    val vm = SettingsViewModel(repo, docs)
+    try {
+      vm.refreshTokens()
+      scheduler.advanceUntilIdle()
+      assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+      vm.requestRevoke(token(id = "tok-b"))
+      vm.confirmRevoke()
+      settle { !vm.uiState.value.isRevoking && tokenGets().size == 2 }
+      settle { !vm.uiState.value.isLoadingTokens }
+      assertEquals(1, http.calls("/api/v1/tokens/tok-b").size)
+      assertEquals("the post-mutation refresh is not dropped", 2, tokenGets().size)
+    } finally {
+      release.countDown()
+    }
+  }
+
+  @Test
+  fun signOut_doubleTap_endsTheSessionOnce() {
+    val repo = offlineLaunch()
+    http.handler = { FakeHttp.principal(kind = "initial") }
+    runBlocking { repo.refreshPrincipal() }
+    val epochBefore = repo.session.value.epoch
+    val vm = SettingsViewModel(repo, docs)
+
+    vm.signOut()
+    assertTrue("signing out is set before the work starts", vm.uiState.value.isSigningOut)
+    vm.signOut()
+    settle { !repo.session.value.isAuthenticated }
+    scheduler.advanceUntilIdle()
+
+    assertEquals("one epoch step, not two", epochBefore + 1, repo.session.value.epoch)
+  }
+
+  @Test
+  fun reverify_doubleTap_verifiesOnce() {
+    val repo = offlineLaunch()
+    val vm = SettingsViewModel(repo, docs)
+    http.handler = { FakeHttp.principal(kind = "env", id = "env") }
+    val verifiesBefore = http.calls(FakeHttp.VERIFY).size
+
+    vm.reverify()
+    assertTrue("reverifying is set before the work starts", vm.uiState.value.isReverifying)
+    vm.reverify()
+    settle { repo.session.value.principal != null && !vm.uiState.value.isReverifying }
+
+    assertEquals(verifiesBefore + 1, http.calls(FakeHttp.VERIFY).size)
+  }
+
   /** The pre-check reports [total] links; then export pages come from [pages], by request number. */
   private fun exportServer(total: Int = 2, pages: (Int) -> Reply = { exportReply }) {
     val exportCalls = AtomicInteger()

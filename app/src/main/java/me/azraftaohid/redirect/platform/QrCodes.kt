@@ -55,20 +55,34 @@ object QrCodes {
     }
   }
 
-  /** Writes a high-resolution QR PNG for [content] to the app cache and returns a shareable FileProvider URI. */
+  /**
+   * Writes a high-resolution QR PNG for [content] to the app cache and returns a shareable FileProvider URI. The PNG
+   * is written to a unique temp file and renamed into place, so concurrent calls never interleave their bytes.
+   */
   suspend fun writeShareablePng(context: Context, slug: String, content: String): Result<Uri> = io {
-    val bitmap = generateQrBitmap(content)
+    val dir = File(context.cacheDir, "qr").apply { mkdirs() }
+    val safeSlug = slug.replace(Regex("[^A-Za-z0-9_-]"), "_")
+    val file = File(dir, "redirect-$safeSlug.png")
+    val temp = File.createTempFile("redirect-$safeSlug-", ".tmp", dir)
+    var moved = false
     try {
-      val dir = File(context.cacheDir, "qr").apply { mkdirs() }
-      val safeSlug = slug.replace(Regex("[^A-Za-z0-9_-]"), "_")
-      val file = File(dir, "redirect-$safeSlug.png")
-      FileOutputStream(file).use { out ->
-        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("Could not encode the QR image.")
+      val bitmap = generateQrBitmap(content)
+      try {
+        FileOutputStream(temp).use { out ->
+          if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+            throw IOException("Could not encode the QR image.")
+          }
+        }
+      } finally {
+        bitmap.recycle()
       }
-      FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+      // rename() replaces the target atomically; delete-then-rename covers file systems that refuse to replace.
+      moved = temp.renameTo(file) || (file.delete() && temp.renameTo(file))
+      if (!moved) throw IOException("Could not store the QR image.")
     } finally {
-      bitmap.recycle()
+      if (!moved) temp.delete()
     }
+    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
   }
 
   private suspend fun <T> io(block: () -> T): Result<T> = withContext(Dispatchers.IO) {

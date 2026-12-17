@@ -26,6 +26,7 @@ import org.junit.Test
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /** §5.1: an unknown principal is re-verified after the next successful request, never on a banner dismissal. */
 class AppViewModelTest {
@@ -34,6 +35,9 @@ class AppViewModelTest {
 
   private val http = FakeHttp()
   private val owner = ViewModelStore()
+
+  /** The fake monotonic clock behind the re-check backoff; it only moves when a test advances it. */
+  private val clock = AtomicLong(1_000_000L)
 
   private val stale = ServerConfig(
     baseUrl = "https://go.example.com",
@@ -55,7 +59,12 @@ class AppViewModelTest {
   ): Pair<AppViewModel, RedirectRepository> {
     http.handler = { bootstrapReply() }
     val repo = RedirectRepository(FakeCredentialStore(config), http.apiClient())
-    val vm = ViewModelProvider(owner, viewModelFactory { initializer { AppViewModel(repo) } })[AppViewModel::class.java]
+    val vm = ViewModelProvider(
+      owner,
+      viewModelFactory {
+        initializer { AppViewModel(repo, clock::get) }
+      },
+    )[AppViewModel::class.java]
     awaitCondition("bootstrap") {
       !vm.uiState.value.session.isBootstrapping && vm.uiState.value.session.isAuthenticated
     }
@@ -68,6 +77,18 @@ class AppViewModelTest {
   private fun serverRecovers() {
     http.handler =
       { rec -> if (rec.path == VERIFY) FakeHttp.principal(kind = "env", id = "env") else FakeHttp.emptyLinks }
+  }
+
+  /** `/auth/verify` keeps failing (connectivity) while every other request succeeds. */
+  private fun verifyKeepsFailing() {
+    http.handler = { rec -> if (rec.path == VERIFY) throw IOException("verify down") else FakeHttp.emptyLinks }
+  }
+
+  /** Makes one successful request and waits for any re-check it starts to finish. */
+  private fun succeedOnce(vm: AppViewModel, repo: RedirectRepository) {
+    runBlocking { repo.listLinks() }
+    awaitCondition("re-check finished") { vm.refreshPrincipalJob?.isActive != true }
+    settle()
   }
 
   /** Gives any wrongly launched refresh time to reach the server. */
@@ -158,6 +179,82 @@ class AppViewModelTest {
     }
     settle()
     assertNull("the old session's principal never reaches the new one", repo.session.value.principal)
+  }
+
+  @Test
+  fun failingVerify_firstRecheckIsImmediate_thenBacksOffWhileOtherRequestsSucceed() {
+    val (vm, repo) = launch { throw IOException("offline") }
+    verifyKeepsFailing()
+
+    succeedOnce(vm, repo)
+    assertEquals("the first re-check runs at once (§5.1)", 2, http.calls(VERIFY).size)
+    assertEquals(1, vm.consecutiveRefreshFailures)
+    assertEquals(clock.get() + 15_000L, vm.nextRefreshAllowedAtMs)
+
+    repeat(3) { succeedOnce(vm, repo) }
+    assertEquals("no re-check inside the backoff window", 2, http.calls(VERIFY).size)
+    assertEquals("the other requests still succeed", 4, http.calls(LINKS).size)
+
+    clock.addAndGet(14_999L)
+    succeedOnce(vm, repo)
+    assertEquals(2, http.calls(VERIFY).size)
+
+    clock.addAndGet(1L)
+    succeedOnce(vm, repo)
+    assertEquals("the re-check resumes once the backoff elapses", 3, http.calls(VERIFY).size)
+    assertNull(repo.session.value.principal)
+  }
+
+  @Test
+  fun failingVerify_backoffDoublesUpToFiveMinutes() {
+    val (vm, repo) = launch { throw IOException("offline") }
+    verifyKeepsFailing()
+    succeedOnce(vm, repo)
+    var verifies = 2
+    assertEquals(verifies, http.calls(VERIFY).size)
+
+    for (expected in listOf(15_000L, 30_000L, 60_000L, 120_000L, 240_000L, 300_000L, 300_000L)) {
+      assertEquals(clock.get() + expected, vm.nextRefreshAllowedAtMs)
+      clock.addAndGet(expected - 1)
+      succeedOnce(vm, repo)
+      assertEquals("still backing off ${expected}ms", verifies, http.calls(VERIFY).size)
+      clock.addAndGet(1L)
+      succeedOnce(vm, repo)
+      assertEquals("re-checked after ${expected}ms", ++verifies, http.calls(VERIFY).size)
+    }
+  }
+
+  @Test
+  fun backoff_resetsWhenThePrincipalIsVerified() {
+    val (vm, repo) = launch { throw IOException("offline") }
+    verifyKeepsFailing()
+    succeedOnce(vm, repo)
+    assertEquals(1, vm.consecutiveRefreshFailures)
+
+    // Settings' manual Re-verify is not throttled by the backoff.
+    serverRecovers()
+    runBlocking { repo.refreshPrincipal() }
+
+    awaitCondition("backoff reset") { vm.nextRefreshAllowedAtMs == 0L }
+    assertEquals(0, vm.consecutiveRefreshFailures)
+    assertEquals(3, http.calls(VERIFY).size)
+  }
+
+  @Test
+  fun backoff_resetsOnSessionEpochChange() {
+    val (vm, repo) = launch { throw IOException("offline") }
+    verifyKeepsFailing()
+    succeedOnce(vm, repo)
+    clock.addAndGet(15_000L)
+    succeedOnce(vm, repo)
+    assertEquals(2, vm.consecutiveRefreshFailures)
+    val epoch = vm.uiState.value.sessionScope.epoch
+
+    runBlocking { repo.signOut() }
+
+    awaitCondition("new session scope") { vm.uiState.value.sessionScope.epoch != epoch }
+    assertEquals(0, vm.consecutiveRefreshFailures)
+    assertEquals(0L, vm.nextRefreshAllowedAtMs)
   }
 
   class Probe : ViewModel() {

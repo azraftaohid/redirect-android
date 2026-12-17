@@ -41,12 +41,16 @@ class LinkStatsViewModel(private val linkId: String, private val repository: Red
   }
 
   fun selectPeriod(days: Int) {
-    if (days == _uiState.value.selectedDays && _uiState.value.stats != null) return
+    val state = _uiState.value
+    // The same period is already shown or loading; a different period supersedes the running load.
+    if (days == state.selectedDays && (state.stats != null || state.isLoading)) return
     _uiState.update { it.copy(selectedDays = days) }
     loadStats(days)
   }
 
+  /** Ignored while a load is running (audit L2). */
   fun refresh() {
+    if (_uiState.value.isLoading || loadJob?.isActive == true) return
     loadStats(_uiState.value.selectedDays)
   }
 
@@ -67,8 +71,9 @@ class LinkStatsViewModel(private val linkId: String, private val repository: Red
   }
 
   fun saveEdit(id: String, patch: LinkPatch) {
+    if (_uiState.value.isEditSubmitting) return
+    _uiState.update { it.copy(isEditSubmitting = true, editError = null) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isEditSubmitting = true, editError = null) }
       runSuspendCatching { repository.patchLink(id, patch) }
         .onSuccess { updated ->
           _uiState.update { state ->

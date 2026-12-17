@@ -108,6 +108,7 @@ fun LinkStatsScreen(
       actions = {
         IconButton(
           onClick = { viewModel.refresh() },
+          enabled = !uiState.isLoading,
           modifier = Modifier.testTag("stats_refresh_button"),
         ) {
           Icon(
@@ -186,7 +187,7 @@ fun LinkStatsScreen(
             color = semantic.dangerText,
             modifier = Modifier.weight(1f),
           )
-          TextButton(onClick = viewModel::refresh) {
+          TextButton(onClick = viewModel::refresh, enabled = !uiState.isLoading) {
             Text("Retry")
           }
           TextButton(onClick = viewModel::dismissError) {

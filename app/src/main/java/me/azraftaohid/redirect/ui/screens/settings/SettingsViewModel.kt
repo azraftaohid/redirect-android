@@ -42,6 +42,7 @@ data class SettingsUiState(
   val showRevokeAllConfirm: Boolean = false,
   val isRevokingAll: Boolean = false,
   val isReverifying: Boolean = false,
+  val isSigningOut: Boolean = false,
   val isExporting: Boolean = false,
   val exportStatusMessage: String? = null,
 )
@@ -61,6 +62,7 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
 
   private var tokensJob: Job? = null
   private var exportJob: Job? = null
+  private var signOutJob: Job? = null
 
   private var principalWatchJob: Job? = null
 
@@ -76,7 +78,7 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
         .distinctUntilChanged()
         .collect { kind ->
           if (canManageTokens(kind)) {
-            refreshTokens()
+            refreshTokens(force = true)
           } else {
             tokensJob?.cancel()
             _uiState.update { it.copy(tokens = emptyList(), isLoadingTokens = false, tokensError = null) }
@@ -85,11 +87,16 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
     }
   }
 
-  fun refreshTokens() {
+  /**
+   * Loads the token list. A manual refresh is ignored while a load is running (audit L2); [force] supersedes the
+   * running load, so a refresh after a mutation is never dropped.
+   */
+  fun refreshTokens(force: Boolean = false) {
     if (!canManageTokens(repository.session.value.principal?.kind)) return
+    if (!force && (_uiState.value.isLoadingTokens || tokensJob?.isActive == true)) return
     tokensJob?.cancel()
+    _uiState.update { it.copy(isLoadingTokens = true, tokensError = null) }
     tokensJob = viewModelScope.launch {
-      _uiState.update { it.copy(isLoadingTokens = true, tokensError = null) }
       runSuspendCatching { repository.listTokens() }
         .onSuccess { list -> _uiState.update { it.copy(tokens = list, isLoadingTokens = false) } }
         .onFailure { e ->
@@ -101,8 +108,8 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
   /** Re-runs verification when the principal is unknown, for example after an offline launch (§5.1). */
   fun reverify() {
     if (_uiState.value.isReverifying) return
+    _uiState.update { it.copy(isReverifying = true) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isReverifying = true) }
       try {
         repository.refreshPrincipal()
       } finally {
@@ -145,7 +152,7 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
               ),
             )
           }
-          refreshTokens()
+          refreshTokens(force = true)
         }
         .onFailure { e ->
           _uiState.update {
@@ -184,7 +191,7 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
               ),
             )
           }
-          refreshTokens()
+          refreshTokens(force = true)
         }
         .onFailure { e ->
           _uiState.update {
@@ -218,7 +225,7 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
             // Revoking the token in use is an explicit sign-out (§5.2); the epoch change clears this ViewModel.
             repository.signOut()
           } else {
-            refreshTokens()
+            refreshTokens(force = true)
           }
         }
         .onFailure { e ->
@@ -231,7 +238,15 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
 
   /** Ends the session. The epoch change then clears this ViewModel. */
   fun signOut() {
-    viewModelScope.launch { repository.signOut() }
+    if (_uiState.value.isSigningOut || signOutJob?.isActive == true) return
+    _uiState.update { it.copy(isSigningOut = true) }
+    signOutJob = viewModelScope.launch {
+      try {
+        repository.signOut()
+      } finally {
+        _uiState.update { it.copy(isSigningOut = false) }
+      }
+    }
   }
 
   fun saveZeroTrustHeaders(clientId: String, clientSecret: String) {
@@ -262,7 +277,7 @@ class SettingsViewModel(private val repository: RedirectRepository, private val 
             "Revoked ${res.count} custom token${if (res.count == 1) "" else "s"}."
           }
           _uiState.update { it.copy(showRevokeAllConfirm = false, isRevokingAll = false, tokensBannerMessage = msg) }
-          refreshTokens()
+          refreshTokens(force = true)
         }
         .onFailure { e ->
           _uiState.update {

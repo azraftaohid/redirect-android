@@ -103,12 +103,14 @@ fun DailyChart(points: List<DailyClickPoint>, modifier: Modifier = Modifier) {
       )
     }
 
+    // Recomputed only when the data changes, not on every drag of the selection.
+    val chartDescription = remember(points) { dailyChartDescription(points) }
     Canvas(
       modifier = Modifier
         .fillMaxWidth()
         .height(176.dp)
         .testTag("daily_clicks_chart")
-        .semantics { contentDescription = dailyChartDescription(points) }
+        .semantics { contentDescription = chartDescription }
         .pointerInput(points) {
           detectTapGestures { offset ->
             if (size.width > 0) {

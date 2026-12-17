@@ -283,6 +283,7 @@ fun SettingsScreen(
 
           OutlinedButton(
             onClick = viewModel::signOut,
+            enabled = !uiState.isSigningOut,
             colors = ButtonDefaults.outlinedButtonColors(contentColor = semantic.dangerText),
             border = BorderStroke(1.dp, semantic.dangerBorder),
             modifier = Modifier
@@ -318,7 +319,11 @@ fun SettingsScreen(
           }
           val refreshTokensButton: @Composable () -> Unit = {
             if (canManageTokens) {
-              TextButton(onClick = viewModel::refreshTokens) {
+              TextButton(
+                onClick = { viewModel.refreshTokens() },
+                enabled = !uiState.isLoadingTokens,
+                modifier = Modifier.testTag("settings_refresh_tokens_button"),
+              ) {
                 Text("Refresh")
               }
             }

@@ -292,7 +292,7 @@ Interrupted import (D23; §6.2 step 6):
   - every CSV/JSON parse and `DynamicImporter.transformMappedRows` call, including mapping edits (`toggleCustomizeV1Mapping`, `selectJsonArrayPath`, `updateCsvOptions`, `updateFieldMode`, `updateSourceField`);
   - `TransferUtils.buildExportJson`.
 - Remove the 50,000-character threshold branch: always parse on `Dispatchers.Default`, and cancel the previous transform job on each edit.
-- The QR preview may stay synchronous (a few ms; audit §5).
+- The QR preview bitmap is generated on `Dispatchers.Default`, with a progress indicator until it is ready.
 
 ### 5.6 Crash-proof I/O
 - `ContentResolverDocumentStore` returns `Result` for display-name lookup, capped read, and write. It catches `IOException` and `SecurityException`, never generic `Exception`. The QR save/share helpers in `platform/QrCodes.kt` do the same. No `ContentResolver` call happens directly in a composable.
@@ -486,7 +486,7 @@ All tests live under `app/src/test/java/me/azraftaohid/redirect/`, named per fea
 | `ui/theme/*`, `AppLogo.kt`, `AccessExpiredBanner.kt` | **Keep** | Only the ktlint Compose fixes (§7.1). No `remember` wrapping of `DateUtils` (audit §5) |
 | `ui/components/LinkRowCard.kt` | **Keep, small fixes** | ktlint fix; labeled switch (A1); tag-chip role (A6) |
 | `ui/components/DailyChart.kt` | **Keep, two fixes** | Bar mode: `index = floor(x / slotWidth)`; chart content description (A3). No draw-scope memoization (audit §5) |
-| `ui/components/QrCodeModal.kt` | **Keep, small fix** | Route save/share through `platform/QrCodes` with `Result`; no `context.getString` in composition (lint); synchronous preview stays |
+| `ui/components/QrCodeModal.kt` | **Keep, small fix** | Route save/share through `platform/QrCodes` with `Result`; no `context.getString` in composition (lint); preview generated on `Dispatchers.Default` |
 | `ui/components/LinkFormSheet.kt` | **Keep, refactor lightly** | `rememberSaveable` drafts; use shared `FocusBringIntoView`; param order fix; labeled switch rows (A1) |
 | `MainActivity.kt`, `ui/RedirectApp.kt` | **Restructure** | `RedirectApplication` + `AppContainer`; `AppViewModel` with a session `ViewModelStore`; share guard (§5.4); register `android:name=".RedirectApplication"` in the manifest |
 | `data/storage/SecurePreferences.kt` | **Replace** | `CredentialStore` + `KeystoreCredentialStore` (§4.1); `security-crypto` removed |
