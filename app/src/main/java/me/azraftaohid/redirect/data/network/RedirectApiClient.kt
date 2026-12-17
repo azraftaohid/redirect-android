@@ -1,6 +1,14 @@
 package me.azraftaohid.redirect.data.network
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
@@ -30,6 +38,8 @@ import me.azraftaohid.redirect.domain.model.TokenInfo
 import me.azraftaohid.redirect.domain.model.TokensListResponse
 import me.azraftaohid.redirect.domain.model.VerifyAuthResponse
 import me.azraftaohid.redirect.domain.util.ValidationUtils
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -37,10 +47,16 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
-class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()) {
+class RedirectApiClient internal constructor(private val client: OkHttpClient, private val maxResponseBytes: Long) {
+  constructor(client: OkHttpClient = defaultOkHttpClient()) : this(client, MAX_RESPONSE_BYTES)
+
   /**
    * Shares [client]'s pool, dispatcher, timeouts, redirect policy, and interceptors, but never silently resends a
    * request after a connection failure. Used for every non-GET call: a resent POST/PATCH/DELETE can duplicate a link,
@@ -72,7 +88,7 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
       .applyZeroTrust(config)
       .build()
 
-    client.newCall(req).execute().use { response ->
+    client.newCall(req).send { response ->
       // 401 is expected when bootstrapping unauthenticated initial_token
       diagnoseNonJson(response)
       if (response.code != 401 && response.code != 200) {
@@ -266,9 +282,10 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     }
 
     val caller = if (method == "GET") client else noRetryClient
-    caller.newCall(builder.build()).execute().use { response ->
+    val call = caller.newCall(builder.build())
+    call.send { response ->
       diagnoseNonJson(response)
-      val rawBody = response.body.string()
+      val rawBody = call.readBody(response.body)
       if (!response.isSuccessful) {
         val parsedError = try {
           json.decodeFromString(ApiErrorEnvelope.serializer(), rawBody).error
@@ -287,6 +304,8 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
 
           else -> "Request failed with HTTP ${response.code}"
         }
+        // A caller cancelled while the error arrived sees its cancellation, not the server's error.
+        ensureActive()
         throw RedirectApiException(
           status = response.code,
           code = parsedError?.code ?: "http_${response.code}",
@@ -299,6 +318,73 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
         throw IOException("Unexpected response format from server.", e)
       }
     }
+  }
+
+  /**
+   * Runs this call and [handle]s its response, which is closed afterwards. A cancelled caller always sees its own
+   * `CancellationException`: never the `IOException("Canceled")` of the aborted call, nor a reply that raced it.
+   */
+  private suspend fun <T> Call.send(handle: suspend (Response) -> T): T = try {
+    awaitResponse().use { response ->
+      currentCoroutineContext().ensureActive()
+      handle(response)
+    }
+  } catch (e: IOException) {
+    currentCoroutineContext().ensureActive()
+    throw e
+  }
+
+  /** `enqueue()`s this call; cancelling the caller cancels the call (D24). A response that loses the race is closed. */
+  private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(
+      object : Callback {
+        override fun onResponse(call: Call, response: Response) {
+          continuation.resume(response) { _, unused, _ -> unused.close() }
+        }
+
+        override fun onFailure(call: Call, e: IOException) {
+          if (continuation.isActive) continuation.resumeWithException(e)
+        }
+      },
+    )
+  }
+
+  /**
+   * Reads [body] as text, at most [maxResponseBytes]. Socket reads block, so while they run a cancelled caller
+   * cancels this call: that closes the socket and unblocks the read, and [send] reports the cancellation.
+   */
+  private suspend fun Call.readBody(body: ResponseBody): String = coroutineScope {
+    val reading = this
+    val canceller = launch(start = CoroutineStart.UNDISPATCHED) {
+      try {
+        awaitCancellation()
+      } finally {
+        if (!reading.isActive) this@readBody.cancel()
+      }
+    }
+    try {
+      readBounded(body)
+    } finally {
+      canceller.cancel()
+    }
+  }
+
+  private suspend fun readBounded(body: ResponseBody): String {
+    if (body.contentLength() > maxResponseBytes) throw IOException(RESPONSE_TOO_LARGE_MESSAGE)
+    val bytes = ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    val input = body.byteStream()
+    while (true) {
+      currentCoroutineContext().ensureActive()
+      val read = input.read(buffer)
+      if (read == -1) break
+      if (bytes.size() + read > maxResponseBytes) throw IOException(RESPONSE_TOO_LARGE_MESSAGE)
+      bytes.write(buffer, 0, read)
+    }
+    val charset = body.contentType()?.charset() ?: Charsets.UTF_8
+    // Like ResponseBody.string(): a leading byte-order mark is not part of the JSON.
+    return String(bytes.toByteArray(), charset).removePrefix("\uFEFF")
   }
 
   /**
@@ -352,6 +438,10 @@ class RedirectApiClient(private val client: OkHttpClient = defaultOkHttpClient()
     const val HTTPS_REDIRECT_MESSAGE = "Server redirects to HTTPS. Use https:// in the server URL."
     const val HTML_RESPONSE_MESSAGE =
       "Server returned HTML instead of JSON. Check the server URL or Cloudflare Access headers."
+    const val RESPONSE_TOO_LARGE_MESSAGE = "Server response exceeded maximum allowed size."
+
+    /** Room for a 1,000-link export page or 5,000 tokens at maximum field sizes, far below the app heap. */
+    const val MAX_RESPONSE_BYTES: Long = 16L * 1024 * 1024
 
     fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
       .followRedirects(false)

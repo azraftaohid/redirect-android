@@ -1,5 +1,9 @@
 package me.azraftaohid.redirect.data.network
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -23,11 +27,16 @@ import org.junit.Test
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.system.measureTimeMillis
 
 class RedirectApiClientTest {
   private val http = FakeHttp()
@@ -93,7 +102,7 @@ class RedirectApiClientTest {
     )
     calls.forEach { (expected, call) ->
       // Request 0 warms a keep-alive connection; every later request is read in full, then the socket is reset.
-      LoopbackServer(replyTo = { it == 0 }).use { server ->
+      LoopbackServer { n, _, _ -> if (n == 0) LoopbackServer.reply() else null }.use { server ->
         val api = RedirectApiClient()
         runBlocking { api.verifyAuth(server.config) }
         failureOf<IOException> { api.call(server.config) }
@@ -104,12 +113,139 @@ class RedirectApiClientTest {
 
   @Test
   fun get_isRetriedAfterADroppedKeepAliveConnection() {
-    LoopbackServer(replyTo = { it != 1 }).use { server ->
+    LoopbackServer { n, _, _ -> if (n != 1) LoopbackServer.reply() else null }.use { server ->
       val api = RedirectApiClient()
       runBlocking { api.verifyAuth(server.config) }
       assertEquals("initial", runBlocking { api.verifyAuth(server.config) }.id)
       assertEquals(List(3) { "GET /api/v1/auth/verify" }, server.requests)
     }
+  }
+
+  /**
+   * Starts [call] against [server], cancels the caller [settleMillis] after [held] is counted down (then runs
+   * [onCancel]), and returns what the caller saw plus how long the cancellation took to complete.
+   */
+  private fun cancelWhileHeld(
+    server: LoopbackServer,
+    held: CountDownLatch,
+    settleMillis: Long = 0,
+    onCancel: () -> Unit = {},
+    call: suspend RedirectApiClient.(ServerConfig) -> Unit,
+  ): Pair<Throwable?, Long> = runBlocking {
+    val api = RedirectApiClient()
+    val outcome = CompletableDeferred<Throwable?>()
+    val job = launch(Dispatchers.Default) {
+      try {
+        api.call(server.config)
+        outcome.complete(null)
+      } catch (t: Throwable) {
+        outcome.complete(t)
+      }
+    }
+    assertTrue("server never received the request", held.await(5, TimeUnit.SECONDS))
+    delay(settleMillis)
+    val elapsed = measureTimeMillis {
+      job.cancel()
+      onCancel()
+      job.join()
+    }
+    outcome.await() to elapsed
+  }
+
+  @Test
+  fun cancellingTheCaller_abortsAHeldCallPromptly() {
+    val held = CountDownLatch(1)
+    val closedByClient = CountDownLatch(1)
+    LoopbackServer { _, input, _ ->
+      held.countDown()
+      LoopbackServer.awaitClose(input)
+      closedByClient.countDown()
+      null
+    }.use { server ->
+      val (outcome, elapsed) = cancelWhileHeld(server, held) { verifyAuth(it) }
+      assertTrue("$outcome", outcome is CancellationException)
+      assertTrue("took ${elapsed}ms; the read timeout is 30s", elapsed < 5_000)
+      assertTrue("socket left open", closedByClient.await(5, TimeUnit.SECONDS))
+    }
+  }
+
+  @Test
+  fun errorArrivingAfterCancellation_isReportedAsCancellation() {
+    val held = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    LoopbackServer { _, _, _ ->
+      held.countDown()
+      release.await(10, TimeUnit.SECONDS)
+      LoopbackServer.reply(500, """{"error":{"code":"internal","message":"Chunk failed."}}""")
+    }.use { server ->
+      val (outcome, elapsed) = cancelWhileHeld(server, held, onCancel = release::countDown) {
+        importChunk(
+          it,
+          listOf(ImportLinkInput(slug = "abcd1234", targetUrl = "https://example.com")),
+          ImportConflictMode.SKIP,
+        )
+      }
+      assertTrue("$outcome", outcome is CancellationException)
+      assertTrue("took ${elapsed}ms", elapsed < 5_000)
+    }
+  }
+
+  @Test
+  fun cancellingDuringABlockedBodyRead_abortsPromptly() {
+    val held = CountDownLatch(1)
+    val closedByClient = CountDownLatch(1)
+    LoopbackServer { _, input, output ->
+      // Headers and 10 of 100 promised body bytes, then nothing: the client blocks inside the body read.
+      output.write(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"principal".toByteArray(),
+      )
+      output.flush()
+      held.countDown()
+      LoopbackServer.awaitClose(input)
+      closedByClient.countDown()
+      null
+    }.use { server ->
+      // Long enough for the client to parse the headers and block on the missing body bytes.
+      val (outcome, elapsed) = cancelWhileHeld(server, held, settleMillis = 300) { verifyAuth(it) }
+      assertTrue("$outcome", outcome is CancellationException)
+      assertTrue("took ${elapsed}ms; the read timeout is 30s", elapsed < 5_000)
+      assertTrue("socket left open", closedByClient.await(5, TimeUnit.SECONDS))
+    }
+  }
+
+  @Test
+  fun declaredLengthAboveCap_isRejectedWithoutReadingTheBody() {
+    // The body never arrives: reading it would block until the 30s read timeout.
+    LoopbackServer { _, input, output ->
+      output.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1025\r\n\r\n".toByteArray())
+      output.flush()
+      LoopbackServer.awaitClose(input)
+      null
+    }.use { server ->
+      val api = RedirectApiClient(RedirectApiClient.defaultOkHttpClient(), maxResponseBytes = 1024)
+      val elapsed = measureTimeMillis {
+        val e = failureOf<IOException> { api.verifyAuth(server.config) }
+        assertEquals(RedirectApiClient.RESPONSE_TOO_LARGE_MESSAGE, e.message)
+      }
+      assertTrue("took ${elapsed}ms", elapsed < 5_000)
+    }
+  }
+
+  @Test
+  fun chunkedBodyAboveCap_isRejected_atCapIsRead() {
+    val principal = LoopbackServer.PRINCIPAL
+    val atCap = principal + " ".repeat(1024 - principal.length) // trailing whitespace is valid JSON
+    LoopbackServer { n, _, _ -> LoopbackServer.chunked(if (n == 0) "$atCap " else atCap) }.use { server ->
+      val api = RedirectApiClient(RedirectApiClient.defaultOkHttpClient(), maxResponseBytes = 1024)
+      val e = failureOf<IOException> { api.verifyAuth(server.config) }
+      assertEquals(RedirectApiClient.RESPONSE_TOO_LARGE_MESSAGE, e.message)
+      assertEquals("initial", runBlocking { api.verifyAuth(server.config) }.id)
+    }
+  }
+
+  @Test
+  fun defaultResponseCap_is16MiB() {
+    assertEquals(16L * 1024 * 1024, RedirectApiClient.MAX_RESPONSE_BYTES)
   }
 
   @Test
@@ -268,10 +404,12 @@ class RedirectApiClientTest {
 }
 
 /**
- * A real HTTP/1.1 server on a loopback port (no MockWebServer). It records each request line and answers request
- * number `n` with a principal only when [replyTo] returns true; otherwise it resets the socket without replying.
+ * A real HTTP/1.1 server on a loopback port (no MockWebServer). It records each request line, then [respond] gets the
+ * request number, the connection's streams, and returns the raw reply, or null to reset the socket without one.
+ * [respond] may block to hold the reply.
  */
-private class LoopbackServer(private val replyTo: (Int) -> Boolean) : Closeable {
+private class LoopbackServer(private val respond: (index: Int, input: InputStream, output: OutputStream) -> String?) :
+  Closeable {
   private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
   val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
   val config = ServerConfig(baseUrl = "http://127.0.0.1:${socket.localPort}", apiToken = "tok")
@@ -284,13 +422,18 @@ private class LoopbackServer(private val replyTo: (Int) -> Boolean) : Closeable 
         } catch (_: IOException) {
           break
         }
-        conn.use(::serve)
+        try {
+          conn.use(::serve)
+        } catch (_: IOException) {
+          // The client went away mid-reply (for example after a cancellation); serve the next connection.
+        }
       }
     }
   }
 
   private fun serve(conn: Socket) {
     val input = conn.getInputStream().buffered()
+    val output = conn.getOutputStream()
     while (true) {
       val head = generateSequence { input.readLine() }.takeWhile { it.isNotEmpty() }.toList()
       if (head.isEmpty()) return
@@ -298,13 +441,12 @@ private class LoopbackServer(private val replyTo: (Int) -> Boolean) : Closeable 
       input.readNBytes(length?.trim()?.toInt() ?: 0)
       val index = requests.size
       requests += head.first().substringBeforeLast(" ")
-      if (!replyTo(index)) {
+      val reply = respond(index, input, output)
+      if (reply == null) {
         conn.setSoLinger(true, 0) // RST: the request reached the server, the reply is lost.
         return
       }
-      val body = """{"principal":{"kind":"initial","id":"initial","name":"Test"}}"""
-      val head200 = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n"
-      conn.getOutputStream().write("$head200$body".toByteArray())
+      output.write(reply.toByteArray())
     }
   }
 
@@ -321,4 +463,25 @@ private class LoopbackServer(private val replyTo: (Int) -> Boolean) : Closeable 
   }
 
   override fun close() = socket.close()
+
+  companion object {
+    const val PRINCIPAL = """{"principal":{"kind":"initial","id":"initial","name":"Test"}}"""
+
+    fun reply(code: Int = 200, body: String = PRINCIPAL, framing: String = "Content-Length: ${body.length}"): String =
+      "HTTP/1.1 $code Test\r\nContent-Type: application/json\r\n$framing\r\n\r\n$body"
+
+    fun chunked(body: String): String =
+      reply(body = "${body.length.toString(16)}\r\n$body\r\n0\r\n\r\n", framing = "Transfer-Encoding: chunked")
+
+    /** Blocks until the client closes or resets the connection. */
+    fun awaitClose(input: InputStream) {
+      try {
+        do {
+          val b = input.read()
+        } while (b != -1)
+      } catch (_: IOException) {
+        // A reset counts as closed.
+      }
+    }
+  }
 }
