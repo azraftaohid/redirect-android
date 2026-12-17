@@ -46,8 +46,13 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Owns the session and every rule about it (R12). Credentials are read and written only here, on [Dispatchers.IO].
+ * [nowMillis] is the wall clock that token timestamps and the KV grace window use; tests replace it.
  */
-class RedirectRepository(private val credentials: CredentialStore, private val api: RedirectApiClient) {
+class RedirectRepository(
+  private val credentials: CredentialStore,
+  private val api: RedirectApiClient,
+  private val nowMillis: () -> Long = System::currentTimeMillis,
+) {
   private val _session = MutableStateFlow(SessionState())
   val session: StateFlow<SessionState> = _session.asStateFlow()
 
@@ -185,7 +190,7 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
     val candidate = ServerConfig(
       baseUrl = normalizedUrl,
       apiToken = token,
-      tokenSetAtMillis = System.currentTimeMillis(),
+      tokenSetAtMillis = nowMillis(),
       cfAccessClientId = cfClientId.trim(),
       cfAccessClientSecret = cfClientSecret.trim(),
     )
@@ -253,7 +258,7 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
         val state = _session.value
         // A sign-out or session end won the race: never write a token back over cleared credentials.
         if (state.epoch != startEpoch || !state.isAuthenticated) return@withLock null
-        val updated = state.config.copy(apiToken = newToken.trim(), tokenSetAtMillis = System.currentTimeMillis())
+        val updated = state.config.copy(apiToken = newToken.trim(), tokenSetAtMillis = nowMillis())
         _session.update { it.copy(config = updated, kvPropagationWarning = null) }
         try {
           credentials.save(updated)
@@ -559,24 +564,25 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
     initial: ImportLinksResponse,
     onProgress: (processed: Int, total: Int) -> Unit,
   ): ImportLinksResponse {
-    var report = initial
+    // Snapshots are taken only when a report leaves this loop; the builder holds the confirmed chunks until then.
+    val report = ImportReportBuilder(initial)
     var offset = startIndex
     try {
       while (offset < items.size) {
         val chunk = offset until minOf(offset + ValidationUtils.IMPORT_CHUNK_SIZE, items.size)
-        val confirmed = report
         val result = try {
           runSuspendCatching {
             runAuthenticated(
               beforeSessionEnd = {
-                _pendingImport.value = PendingImport(baseUrl, items, onConflict, chunk.first, chunk, confirmed)
+                _pendingImport.value =
+                  PendingImport(baseUrl, items, onConflict, chunk.first, chunk, report.snapshot())
               },
             ) { cfg -> api.importChunk(cfg, items.subList(chunk.first, chunk.last + 1), onConflict) }
           }
         } catch (e: CancellationException) {
           throw ImportInterruptedException(
             "Import cancelled after ${chunk.first} of ${items.size} links.",
-            confirmed,
+            report.snapshot(),
             chunk.first,
             chunk,
             e,
@@ -585,45 +591,32 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
         val response = result.getOrElse { e ->
           throw ImportInterruptedException(
             e.message ?: "Import failed at row ${chunk.first + 1}.",
-            confirmed,
+            report.snapshot(),
             chunk.first,
             chunk,
             e,
           )
         }
-        report = report.plusChunk(response, offset = chunk.first, processed = chunk.last + 1)
+        report.add(response, offset = chunk.first, processed = chunk.last + 1)
         offset = chunk.last + 1
         onProgress(offset, items.size)
       }
     } finally {
       if (offset > startIndex) recordMutation(LinksMutation.BulkImported)
     }
-    return report
+    return report.snapshot()
   }
-
-  private fun ImportLinksResponse.plusChunk(chunk: ImportLinksResponse, offset: Int, processed: Int) = copy(
-    summary = ImportSummary(
-      total = processed,
-      created = summary.created + chunk.summary.created,
-      updated = summary.updated + chunk.summary.updated,
-      skipped = summary.skipped + chunk.summary.skipped,
-      failed = summary.failed + chunk.summary.failed,
-    ),
-    skippedSlugs = skippedSlugs + chunk.skippedSlugs,
-    createdSlugs = createdSlugs + chunk.createdSlugs,
-    updatedSlugs = updatedSlugs + chunk.updatedSlugs,
-    errors = errors + chunk.errors.map { it.copy(index = it.index + offset) },
-    results = results + chunk.results.map { it.copy(index = it.index + offset) },
-  )
 
   // D22: a sign-in changes epoch only when isAuthenticated actually flips, so bootstrap re-runs and warnings keep
   // it. A session end always yields old + 1 (replaceSession).
   private fun SessionState.epochFor(authenticated: Boolean): Int =
     if (authenticated != isAuthenticated) epoch + 1 else epoch
 
+  /** D27: only `0 until 60_000` ms after the token was set. A clock set back (negative elapsed) is outside. */
   private fun isWithinKvGraceWindow(tokenSetAtMillis: Long): Boolean {
     if (tokenSetAtMillis <= 0L) return false
-    return (System.currentTimeMillis() - tokenSetAtMillis) < ValidationUtils.KV_PROPAGATION_GRACE_MS
+    val elapsed = nowMillis() - tokenSetAtMillis
+    return elapsed in 0 until ValidationUtils.KV_PROPAGATION_GRACE_MS
   }
 
   companion object {
@@ -641,6 +634,52 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
     /** 100 pages of [ValidationUtils.EXPORT_MAX_LIMIT] (1,000) links: [MAX_EXPORT_LINKS]. */
     const val MAX_EXPORT_PAGES = MAX_EXPORT_LINKS / ValidationUtils.EXPORT_MAX_LIMIT
   }
+}
+
+/**
+ * Accumulates chunk reports in place, so an import costs time linear in its rows (audit L4). Starts from [initial]
+ * (empty, or a [PendingImport]'s partial report) and hands out immutable copies through [snapshot].
+ */
+private class ImportReportBuilder(private val initial: ImportLinksResponse) {
+  private var processed = initial.summary.total
+  private var created = initial.summary.created
+  private var updated = initial.summary.updated
+  private var skipped = initial.summary.skipped
+  private var failed = initial.summary.failed
+  private val skippedSlugs = initial.skippedSlugs.toMutableList()
+  private val createdSlugs = initial.createdSlugs.toMutableList()
+  private val updatedSlugs = initial.updatedSlugs.toMutableList()
+  private val errors = initial.errors.toMutableList()
+  private val results = initial.results.toMutableList()
+
+  /** Adds the report of the chunk starting at row [offset]; [processed] is the row count confirmed after it. */
+  fun add(chunk: ImportLinksResponse, offset: Int, processed: Int) {
+    this.processed = processed
+    created += chunk.summary.created
+    updated += chunk.summary.updated
+    skipped += chunk.summary.skipped
+    failed += chunk.summary.failed
+    skippedSlugs += chunk.skippedSlugs
+    createdSlugs += chunk.createdSlugs
+    updatedSlugs += chunk.updatedSlugs
+    chunk.errors.mapTo(errors) { it.copy(index = it.index + offset) }
+    chunk.results.mapTo(results) { it.copy(index = it.index + offset) }
+  }
+
+  fun snapshot(): ImportLinksResponse = initial.copy(
+    summary = ImportSummary(
+      total = processed,
+      created = created,
+      updated = updated,
+      skipped = skipped,
+      failed = failed,
+    ),
+    skippedSlugs = skippedSlugs.toList(),
+    createdSlugs = createdSlugs.toList(),
+    updatedSlugs = updatedSlugs.toList(),
+    errors = errors.toList(),
+    results = results.toList(),
+  )
 }
 
 /** A link mutation that succeeded on the server. */

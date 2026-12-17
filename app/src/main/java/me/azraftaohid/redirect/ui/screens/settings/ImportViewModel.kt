@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,8 +19,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.domain.importer.CsvAndTimestampParser
 import me.azraftaohid.redirect.domain.importer.CsvDelimiterOption
@@ -43,6 +47,7 @@ import me.azraftaohid.redirect.domain.model.PendingImport
 import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.platform.DocumentStore
+import java.util.Locale
 
 enum class ImportSourceFormat {
   NONE,
@@ -146,12 +151,13 @@ data class ResumePrompt(val processedCount: Int, val totalCount: Int)
  * The import dialog (§6): file read through [DocumentStore], every parse and transform on [transformDispatcher]
  * (`Dispatchers.Default`; the previous transform is cancelled on each edit), client slug assignment, retries, and
  * resuming a [PendingImport]. Session scoped: an import never outlives its session; only the repository's
- * [PendingImport] does.
+ * [PendingImport] does. Files over [maxImportRows] rows are rejected before any transform (D26); tests lower it.
  */
 class ImportViewModel(
   private val repository: RedirectRepository,
   private val documents: DocumentStore,
   private val transformDispatcher: CoroutineDispatcher = Dispatchers.Default,
+  private val maxImportRows: Int = MAX_IMPORT_ROWS,
 ) : ViewModel() {
   private val _uiState = MutableStateFlow(ImportDialogState())
   val uiState: StateFlow<ImportDialogState> = _uiState.asStateFlow()
@@ -221,7 +227,8 @@ class ImportViewModel(
         return@launch
       }
       val next = withContext(transformDispatcher) {
-        parseImportFile(fileName, text, conflictMode, serverBase).retransformed(serverBase, chosenOrder = null)
+        parseImportFile(fileName, text, conflictMode, serverBase, maxImportRows)
+          .retransformed(serverBase, chosenOrder = null)
       }
       _uiState.update { next.copy(conflictMode = it.conflictMode) }
     }
@@ -237,11 +244,16 @@ class ImportViewModel(
     }
     val serverBase = serverBaseUrl
     val chosenOrder = chosenSlashDateOrder
+    val maxRows = maxImportRows
     transformInBackground { snap ->
       val target = snap.jsonArrayCandidates.firstOrNull { it.path == snap.selectedArrayPath }
         ?: snap.jsonArrayCandidates.firstOrNull { it.path == "links" }
         ?: snap.jsonArrayCandidates.firstOrNull()
       val rows = target?.items.orEmpty()
+      rowCapError(rows.size, maxRows)?.let { error ->
+        val selected = snap.copy(isCustomizingV1Mapping = true, selectedArrayPath = target?.path.orEmpty())
+        return@transformInBackground selected.rejectedRows(error)
+      }
       val bundle = buildMappingForRows(rows)
       snap.copy(
         isCustomizingV1Mapping = true,
@@ -259,7 +271,9 @@ class ImportViewModel(
     if (_uiState.value.isImporting) return
     val serverBase = serverBaseUrl
     val chosenOrder = chosenSlashDateOrder
+    val maxRows = maxImportRows
     transformInBackground(immediate = { it.copy(selectedArrayPath = path) }) { snap ->
+      rowCapError(candidate.items.size, maxRows)?.let { return@transformInBackground snap.rejectedRows(it) }
       val bundle = buildMappingForRows(candidate.items)
       snap.copy(
         rawRows = candidate.items,
@@ -275,10 +289,11 @@ class ImportViewModel(
     if (imp.sourceFormat != ImportSourceFormat.CSV || imp.isImporting) return
     val serverBase = serverBaseUrl
     val chosenOrder = chosenSlashDateOrder
+    val maxRows = maxImportRows
     transformInBackground(
       immediate = { it.copy(csvDelimiterOption = delimiterOption, csvHasHeader = hasHeader) },
     ) { snap ->
-      parseCsv(snap.fileName, snap.rawContent, delimiterOption, hasHeader, snap.conflictMode)
+      parseCsv(snap.fileName, snap.rawContent, delimiterOption, hasHeader, snap.conflictMode, maxRows)
         .retransformed(serverBase, chosenOrder)
     }
   }
@@ -426,20 +441,16 @@ class ImportViewModel(
       } catch (e: ImportInterruptedException) {
         // The record stays, with any newly confirmed chunks (unless a new session end replaced it), so Resume
         // can be tried again.
-        _uiState.update {
-          it.copy(
-            isImporting = false,
-            importError = e.message,
-            result = e.partial.takeIf { p -> p.results.isNotEmpty() }?.markInterruptedAttemptRows(pendingUncertain),
-          )
+        val partial = mergeOffMain {
+          e.partial.takeIf { p -> p.results.isNotEmpty() }?.markInterruptedAttemptRows(pendingUncertain)
         }
+        _uiState.update { it.copy(isImporting = false, importError = e.message, result = partial) }
         return@launchImport
       }
       resumeItems = null
       resumeUncertainRows = emptySet()
-      _uiState.update {
-        it.copy(isImporting = false, importError = null, result = report.markInterruptedAttemptRows(pendingUncertain))
-      }
+      val marked = mergeOffMain { report.markInterruptedAttemptRows(pendingUncertain) }
+      _uiState.update { it.copy(isImporting = false, importError = null, result = marked) }
     }
   }
 
@@ -495,17 +506,15 @@ class ImportViewModel(
         onConflict = conflictMode,
         onProgress = ::onImportProgress,
       )
-      val mergedCurrent = DynamicImporter.mergeClientAndServerImportReport(
-        serverReport = serverResult,
-        validIndexMap = validIndexMap,
-        clientErrors = clientErrors,
-        clientFailedResults = clientFailedResults,
-        totalRows = if (priorResult == null) totalRows else serverResult.summary.total + clientErrors.size,
-      ).markInterruptedAttemptRows(previouslyUncertain)
-      val finalReport = if (priorResult != null) {
-        combineImportReports(priorResult, mergedCurrent, totalRows)
-      } else {
-        mergedCurrent
+      val finalReport = mergeOffMain {
+        val mergedCurrent = DynamicImporter.mergeClientAndServerImportReport(
+          serverReport = serverResult,
+          validIndexMap = validIndexMap,
+          clientErrors = clientErrors,
+          clientFailedResults = clientFailedResults,
+          totalRows = if (priorResult == null) totalRows else serverResult.summary.total + clientErrors.size,
+        ).markInterruptedAttemptRows(previouslyUncertain)
+        if (priorResult != null) combineImportReports(priorResult, mergedCurrent, totalRows) else mergedCurrent
       }
       uncertainRows = emptySet()
       _uiState.update {
@@ -530,23 +539,25 @@ class ImportViewModel(
         -1
       }
       val partialReport = if (processedValid > 0 || clientErrors.isNotEmpty() || priorResult != null) {
-        val scopedErrors = clientErrors.filter { it.index <= lastOriginalIdx }
-        val scopedFailed = clientFailedResults.filter { it.index <= lastOriginalIdx }
-        val mergedPartial = DynamicImporter.mergeClientAndServerImportReport(
-          serverReport = e.partial,
-          validIndexMap = validIndexMap,
-          clientErrors = scopedErrors,
-          clientFailedResults = scopedFailed,
-          totalRows = processedValid + scopedErrors.size,
-        ).markInterruptedAttemptRows(previouslyUncertain)
-        if (priorResult != null) {
-          combineImportReports(
-            a = priorResult,
-            b = mergedPartial,
-            totalRows = priorResult.summary.total + mergedPartial.summary.total,
-          )
-        } else {
-          mergedPartial
+        mergeOffMain {
+          val scopedErrors = clientErrors.filter { it.index <= lastOriginalIdx }
+          val scopedFailed = clientFailedResults.filter { it.index <= lastOriginalIdx }
+          val mergedPartial = DynamicImporter.mergeClientAndServerImportReport(
+            serverReport = e.partial,
+            validIndexMap = validIndexMap,
+            clientErrors = scopedErrors,
+            clientFailedResults = scopedFailed,
+            totalRows = processedValid + scopedErrors.size,
+          ).markInterruptedAttemptRows(previouslyUncertain)
+          if (priorResult != null) {
+            combineImportReports(
+              a = priorResult,
+              b = mergedPartial,
+              totalRows = priorResult.summary.total + mergedPartial.summary.total,
+            )
+          } else {
+            mergedPartial
+          }
         }
       } else {
         null
@@ -562,6 +573,15 @@ class ImportViewModel(
         )
       }
     }
+  }
+
+  /**
+   * Builds an import report on [transformDispatcher]: merging thousands of rows must not block the main thread.
+   * Non-cancellable because the server has already done the work: a cancelled import (which arrives here as an
+   * [ImportInterruptedException] inside a cancelled job) must still record its partial report and retry list.
+   */
+  private suspend fun <T> mergeOffMain(block: () -> T): T = withContext(NonCancellable + transformDispatcher) {
+    block()
   }
 
   /**
@@ -591,6 +611,19 @@ class ImportViewModel(
     _uiState.value = state
   }
 
+  /**
+   * A selection over the row cap: keeps the file and its array choices, but drops the rows and mapping, so no
+   * transform runs on them and nothing can be imported until the user picks a smaller array or another file.
+   */
+  private fun ImportDialogState.rejectedRows(error: String) = copy(
+    rawRows = emptyList(),
+    sourceFields = emptyList(),
+    fieldMapping = emptyMap(),
+    transformedResult = null,
+    slashDateDetection = SlashDateDetection.NONE,
+    parseError = error,
+  ).cleared()
+
   /** An edited mapping invalidates the previous report and retry list. */
   private fun ImportDialogState.cleared() = copy(
     result = null,
@@ -610,6 +643,9 @@ class ImportViewModel(
 
     /** D9: files up to 10 MB (about 5,000 rows) are read whole. */
     const val MAX_IMPORT_BYTES = 10L * 1024 * 1024
+
+    /** D26: at most 10,000 source rows (50 chunks of 200), checked once rows are parsed or an array is selected. */
+    const val MAX_IMPORT_ROWS = 10_000
 
     /** Reason for a `skipped` row that an interrupted attempt of this import had already created (§6.2 step 4). */
     const val INTERRUPTED_ATTEMPT_REASON = "interrupted_attempt"
@@ -676,6 +712,15 @@ class ImportViewModel(
       results = (a.results + b.results).sortedBy { it.index },
     )
 
+    /** The D26 error for a file of [rows] source rows, or `null` when it is within [maxRows]. */
+    private fun rowCapError(rows: Int, maxRows: Int): String? {
+      if (rows <= maxRows) return null
+      return "Import exceeds the maximum of ${formatCount(maxRows)} rows (found ${formatCount(rows)}). " +
+        "Split the file into smaller batches."
+    }
+
+    private fun formatCount(n: Int): String = String.format(Locale.US, "%,d", n)
+
     private fun buildMappingForRows(rows: List<JsonElement>, explicitFields: List<String>? = null): MappingBundle {
       val fields = explicitFields ?: DynamicImporter.discoverSourceFields(rows)
       return MappingBundle(fields, DynamicImporter.autoDetectFieldMapping(fields))
@@ -727,6 +772,7 @@ class ImportViewModel(
       rawText: String,
       conflictMode: ImportConflictMode,
       serverBase: String,
+      maxRows: Int,
     ): ImportDialogState {
       val clean = CsvAndTimestampParser.stripBom(rawText)
       val trimmed = clean.trim()
@@ -750,7 +796,7 @@ class ImportViewModel(
       }
 
       if (treatAsCsv) {
-        return parseCsv(fileName, rawText, CsvDelimiterOption.AUTO, hasHeader = true, conflictMode)
+        return parseCsv(fileName, rawText, CsvDelimiterOption.AUTO, hasHeader = true, conflictMode, maxRows)
       }
 
       val root = try {
@@ -765,9 +811,26 @@ class ImportViewModel(
         )
       }
 
-      val v1Result = DynamicImporter.parseNativeV1FastPath(root, serverBase)
       val candidates = DynamicImporter.discoverJsonArrayPaths(root)
       val isObjRoot = root is JsonObject
+
+      // D26: count a Redirect v1 file's links before the fast path validates every one of them. It is shown as
+      // plain JSON, so the dialog does not announce "0 links ready", and its arrays stay selectable.
+      val v1Links = (root as? JsonObject)?.takeIf { (it["version"] as? JsonPrimitive)?.intOrNull == 1 }
+        ?.get("links") as? JsonArray
+      rowCapError(v1Links?.size ?: 0, maxRows)?.let { error ->
+        return ImportDialogState(
+          isOpen = true,
+          fileName = fileName,
+          sourceFormat = ImportSourceFormat.JSON_DYNAMIC,
+          jsonArrayCandidates = candidates,
+          selectedArrayPath = "links",
+          isJsonObjectRoot = isObjRoot,
+          conflictMode = conflictMode,
+          parseError = error,
+        )
+      }
+      val v1Result = DynamicImporter.parseNativeV1FastPath(root, serverBase)
 
       if (v1Result != null) {
         return ImportDialogState(
@@ -795,6 +858,18 @@ class ImportViewModel(
       }
 
       val first = candidates.first()
+      rowCapError(first.items.size, maxRows)?.let { error ->
+        return ImportDialogState(
+          isOpen = true,
+          fileName = fileName,
+          sourceFormat = ImportSourceFormat.JSON_DYNAMIC,
+          jsonArrayCandidates = candidates,
+          selectedArrayPath = first.path,
+          isJsonObjectRoot = isObjRoot,
+          conflictMode = conflictMode,
+          parseError = error,
+        )
+      }
       val bundle = buildMappingForRows(first.items)
       return ImportDialogState(
         isOpen = true,
@@ -817,6 +892,7 @@ class ImportViewModel(
       delimiterOption: CsvDelimiterOption,
       hasHeader: Boolean,
       conflictMode: ImportConflictMode,
+      maxRows: Int,
     ): ImportDialogState =
       when (val res = CsvAndTimestampParser.parseCsvContent(rawText, delimiterOption.charValue, hasHeader)) {
         is CsvParseResult.Error -> ImportDialogState(
@@ -830,7 +906,20 @@ class ImportViewModel(
           parseError = res.message,
         )
 
-        is CsvParseResult.Success -> {
+        is CsvParseResult.Success -> rowCapError(res.rows.size, maxRows)?.let { error ->
+          // Keeps the raw text and options, so a header or delimiter change can re-parse it.
+          ImportDialogState(
+            isOpen = true,
+            fileName = fileName,
+            rawContent = rawText,
+            sourceFormat = ImportSourceFormat.CSV,
+            csvDelimiterOption = delimiterOption,
+            detectedCsvDelimiter = res.delimiter,
+            csvHasHeader = hasHeader,
+            conflictMode = conflictMode,
+            parseError = error,
+          )
+        } ?: run {
           val rows = DynamicImporter.csvRowsToJsonElements(res.rows)
           val bundle = buildMappingForRows(rows, explicitFields = res.headers)
           ImportDialogState(

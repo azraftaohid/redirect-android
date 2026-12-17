@@ -17,6 +17,7 @@ import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
 import me.azraftaohid.redirect.domain.model.ImportInterruptedException
 import me.azraftaohid.redirect.domain.model.ImportLinkInput
+import me.azraftaohid.redirect.domain.model.ImportSummary
 import me.azraftaohid.redirect.domain.model.RedirectApiException
 import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.domain.model.SessionState
@@ -101,6 +102,75 @@ class RedirectRepositoryTest {
     assertTrue(s.isAuthenticated)
     assertNotNull(s.kvPropagationWarning)
     assertEquals(fresh, store.stored)
+  }
+
+  // --- KV grace window bounds (D27): elapsed must be in 0 until 60_000 ms ---
+
+  private val clockNow = 1_700_000_000_000L
+
+  /** Bootstraps a token set [elapsed] ms before a fixed clock (negative: the clock was set back), answering 401. */
+  private fun bootstrap401(elapsed: Long): SessionState {
+    http.handler = { FakeHttp.error(401) }
+    val repo = RedirectRepository(
+      FakeCredentialStore(stale.copy(tokenSetAtMillis = clockNow - elapsed)),
+      http.apiClient(),
+      nowMillis = { clockNow },
+    )
+    runBlocking { repo.ensureBootstrapped() }
+    return repo.session.value
+  }
+
+  /** Signs in with a token set [elapsed] ms ago (fixed clock), then gets a 401 on an authenticated request. */
+  private fun request401(elapsed: Long): SessionState {
+    http.handler = { FakeHttp.principal() }
+    val repo = RedirectRepository(
+      FakeCredentialStore(stale.copy(tokenSetAtMillis = clockNow - elapsed)),
+      http.apiClient(),
+      nowMillis = { clockNow },
+    )
+    runBlocking { repo.ensureBootstrapped() }
+    assertTrue(repo.session.value.isAuthenticated)
+    http.handler = { FakeHttp.error(401) }
+    assertEquals(401, runBlocking { repo.listLinksFailure() }?.status)
+    return repo.session.value
+  }
+
+  private fun assertInsideGrace(state: SessionState, elapsed: Long) {
+    assertTrue("elapsed $elapsed keeps the session", state.isAuthenticated)
+    assertNotNull("elapsed $elapsed warns about KV propagation", state.kvPropagationWarning)
+  }
+
+  private fun assertSessionEnded(state: SessionState, elapsed: Long) {
+    assertFalse("elapsed $elapsed ends the session", state.isAuthenticated)
+    assertNull(state.kvPropagationWarning)
+    assertEquals(RedirectRepository.SESSION_EXPIRED_MESSAGE, state.authError)
+  }
+
+  @Test
+  fun graceWindow_bootstrap401_isBoundedOnBothSides() {
+    listOf(0L, 59_999L).forEach { assertInsideGrace(bootstrap401(it), it) }
+    listOf(-1L, 60_000L, -3_600_000L).forEach { assertSessionEnded(bootstrap401(it), it) }
+  }
+
+  @Test
+  fun graceWindow_authenticated401_isBoundedOnBothSides() {
+    listOf(0L, 59_999L).forEach { assertInsideGrace(request401(it), it) }
+    listOf(-1L, 60_000L, -3_600_000L).forEach { assertSessionEnded(request401(it), it) }
+  }
+
+  @Test
+  fun graceWindow_clockSetBackAfterSignIn_doesNotKeepARevokedSessionOpen() {
+    var now = clockNow
+    http.handler = { FakeHttp.principal() }
+    val repo = RedirectRepository(FakeCredentialStore(), http.apiClient(), nowMillis = { now })
+    assertTrue(runBlocking { repo.connect(stale.baseUrl, "tok-2", "", "") }.isSuccess)
+    assertEquals("the token timestamp comes from the same clock", clockNow, repo.session.value.config.tokenSetAtMillis)
+
+    now -= 3_600_000L // the device clock moves back an hour
+    http.handler = { FakeHttp.error(401) }
+    runBlocking { repo.listLinksFailure() }
+
+    assertSessionEnded(repo.session.value, elapsed = -3_600_000L)
   }
 
   @Test
@@ -687,6 +757,82 @@ class RedirectRepositoryTest {
     assertEquals(501, report.summary.created)
     assertEquals((0 until 501).toList(), report.results.map { it.index })
     assertNull("completion clears the record", repo.pendingImport.value)
+  }
+
+  /** Every chunk's first row fails; the rest are created. Indices in the reply are chunk-local. */
+  private fun importFirstRowFails(rec: Recorded): Reply {
+    val slugs = sentSlugs(rec)
+    val results = slugs.indices.joinToString(",") { i ->
+      if (i == 0) {
+        """{"index":0,"slug":"${slugs[0]}","status":"failed","reason":"invalid_target_url"}"""
+      } else {
+        """{"index":$i,"slug":"${slugs[i]}","status":"created"}"""
+      }
+    }
+    return Reply(
+      200,
+      """{"version":1,"onConflict":"skip",
+        |"summary":{"total":${slugs.size},"created":${slugs.size - 1},"updated":0,"skipped":0,"failed":1},
+        |"createdSlugs":${slugs.drop(1).joinToString(",", "[", "]") { "\"$it\"" }},
+        |"errors":[{"index":0,"slug":"${slugs[0]}","code":"invalid_target_url","message":"bad"}],
+        |"results":[$results]}
+      """.trimMargin(),
+    )
+  }
+
+  @Test
+  fun importLinks_mergesChunkCountsSlugsAndRowIndicesExactly() {
+    val (repo, _) = importSession { _, rec -> importFirstRowFails(rec) }
+
+    val report = runBlocking { repo.importLinks(items, ImportConflictMode.SKIP) }
+
+    assertEquals(ImportSummary(total = 501, created = 498, updated = 0, skipped = 0, failed = 3), report.summary)
+    assertEquals(listOf(0, 200, 400), report.errors.map { it.index })
+    assertEquals(listOf("slug0", "slug200", "slug400"), report.errors.map { it.slug })
+    assertEquals((0 until 501).toList(), report.results.map { it.index })
+    assertEquals(listOf(0, 200, 400), report.results.filter { it.status == "failed" }.map { it.index })
+    assertEquals(items.map { it.slug } - setOf("slug0", "slug200", "slug400"), report.createdSlugs)
+  }
+
+  @Test
+  fun interruptedResumes_mergeExactly_andKeepEarlierPartialsUnchanged() {
+    // Chunk 2 ends the session; the first resume confirms chunk 2 and fails on chunk 3; the second completes.
+    val (repo, _) = importSession { chunk, rec ->
+      when (chunk) {
+        2 -> FakeHttp.error(401)
+        4 -> throw IOException("reset")
+        else -> importFirstRowFails(rec)
+      }
+    }
+    val first = runBlocking { repo.importFailure() }
+    val firstPending = repo.pendingImport.value!!
+    assertEquals(ImportSummary(total = 200, created = 199, failed = 1), first.partial.summary)
+    assertEquals(first.partial, firstPending.partial)
+    assertTrue(runBlocking { repo.connect(stale.baseUrl, "tok-2", "", "") }.isSuccess)
+
+    val second = try {
+      runBlocking { repo.resumePendingImport() }
+      throw AssertionError("expected an interruption")
+    } catch (e: ImportInterruptedException) {
+      e
+    }
+    assertEquals(400 until 501, second.uncertainChunk)
+    assertEquals(ImportSummary(total = 400, created = 398, failed = 2), second.partial.summary)
+    assertEquals((0 until 400).toList(), second.partial.results.map { it.index })
+    assertEquals(listOf(0, 200), second.partial.errors.map { it.index })
+    assertEquals(400, repo.pendingImport.value!!.processedCount)
+    assertEquals(second.partial, repo.pendingImport.value!!.partial)
+
+    val report = runBlocking { repo.resumePendingImport() }
+
+    assertEquals(ImportSummary(total = 501, created = 498, failed = 3), report.summary)
+    assertEquals((0 until 501).toList(), report.results.map { it.index })
+    assertEquals(listOf(0, 200, 400), report.errors.map { it.index })
+    assertNull(repo.pendingImport.value)
+    // Snapshots handed out earlier are copies: later chunks never grew them.
+    assertEquals(200, first.partial.results.size)
+    assertEquals(200, firstPending.partial.results.size)
+    assertEquals(400, second.partial.results.size)
   }
 
   private fun repoWithPendingImport(): RedirectRepository {

@@ -32,6 +32,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -128,6 +129,135 @@ class ImportViewModelTest {
     assertEquals("The file is larger than 10 MB.", state.parseError)
     assertEquals(ImportSourceFormat.NONE, state.sourceFormat)
     assertFalse(state.canStartImport)
+  }
+
+  // --- row cap (D26) ---
+
+  private fun cappedViewModel(repo: RedirectRepository, maxRows: Int = 3) =
+    ImportViewModel(repo, docs, transformDispatcher = compute, maxImportRows = maxRows)
+
+  private fun csvRows(n: Int) = "url\n" + (1..n).joinToString("\n") { "https://example.com/$it" }
+
+  private fun v1Json(n: Int) = """{"version":1,"exportedAt":"t","links":[""" +
+    (1..n).joinToString(",") { """{"slug":"s$it","targetUrl":"https://example.com/$it"}""" } + "]}"
+
+  private fun dynamicJson(n: Int) = """{"data":[""" +
+    (1..n).joinToString(",") { """{"url":"https://example.com/$it"}""" } + "]}"
+
+  private fun capError(found: Int, max: Int = 3) = String.format(
+    Locale.US,
+    "Import exceeds the maximum of %,d rows (found %,d). Split the file into smaller batches.",
+    max,
+    found,
+  )
+
+  /** Rejected: the error shows, nothing is transformed or importable, and starting sends nothing. */
+  private fun ImportViewModel.assertRejected(found: Int, max: Int = 3) {
+    val state = uiState.value
+    assertEquals(capError(found, max), state.parseError)
+    assertFalse(state.canStartImport)
+    assertEquals(0, state.readyLinkCount)
+    assertTrue(state.rawRows.isEmpty())
+    assertNull(state.transformedResult)
+    assertNull(state.v1FastPathResult)
+    startImport()
+    settle()
+    assertTrue(http.calls(FakeHttp.IMPORT).isEmpty())
+  }
+
+  @Test
+  fun rowCap_isTenThousand_andAppliesByDefault() {
+    assertEquals(10_000, ImportViewModel.MAX_IMPORT_ROWS)
+    val vm = importViewModel(signedInRepository())
+
+    vm.load(csvRows(10_001))
+
+    vm.assertRejected(found = 10_001, max = 10_000)
+    assertEquals(
+      "Import exceeds the maximum of 10,000 rows (found 10,001). Split the file into smaller batches.",
+      vm.uiState.value.parseError,
+    )
+  }
+
+  @Test
+  fun rowCap_csv_rejectsOverAndAcceptsAtTheCap() {
+    val repo = signedInRepository()
+    val over = cappedViewModel(repo)
+    over.load(csvRows(4))
+    over.assertRejected(found = 4)
+    assertEquals(ImportSourceFormat.CSV, over.uiState.value.sourceFormat)
+
+    val at = cappedViewModel(repo)
+    at.load(csvRows(3))
+    assertNull(at.uiState.value.parseError)
+    assertEquals(3, at.uiState.value.readyLinkCount)
+    assertTrue(at.uiState.value.canStartImport)
+  }
+
+  @Test
+  fun rowCap_csvOptionChange_recountsTheRows() {
+    val vm = cappedViewModel(signedInRepository())
+    vm.load(csvRows(3))
+    assertTrue(vm.uiState.value.canStartImport)
+
+    // Without a header, the header line becomes a fourth row.
+    vm.updateCsvOptions(vm.uiState.value.csvDelimiterOption, hasHeader = false)
+    vm.settle()
+    vm.assertRejected(found = 4)
+
+    vm.updateCsvOptions(vm.uiState.value.csvDelimiterOption, hasHeader = true)
+    vm.settle()
+    assertNull(vm.uiState.value.parseError)
+    assertEquals(3, vm.uiState.value.readyLinkCount)
+  }
+
+  @Test
+  fun rowCap_redirectV1Json_rejectsOverAndAcceptsAtTheCap() {
+    val repo = signedInRepository()
+    val over = cappedViewModel(repo)
+    over.load(v1Json(4), name = "links.json")
+    over.assertRejected(found = 4)
+    // Not announced as a ready Redirect export.
+    assertEquals(ImportSourceFormat.JSON_DYNAMIC, over.uiState.value.sourceFormat)
+
+    val at = cappedViewModel(repo)
+    at.load(v1Json(3), name = "links.json")
+    assertEquals(ImportSourceFormat.JSON_V1, at.uiState.value.sourceFormat)
+    assertNull(at.uiState.value.parseError)
+    assertEquals(3, at.uiState.value.readyLinkCount)
+    assertTrue(at.uiState.value.canStartImport)
+  }
+
+  @Test
+  fun rowCap_dynamicJson_rejectsOverAndAcceptsAtTheCap() {
+    val repo = signedInRepository()
+    val over = cappedViewModel(repo)
+    over.load(dynamicJson(4), name = "data.json")
+    over.assertRejected(found = 4)
+
+    val at = cappedViewModel(repo)
+    at.load(dynamicJson(3), name = "data.json")
+    assertEquals(ImportSourceFormat.JSON_DYNAMIC, at.uiState.value.sourceFormat)
+    assertNull(at.uiState.value.parseError)
+    assertEquals(3, at.uiState.value.readyLinkCount)
+  }
+
+  @Test
+  fun rowCap_selectingAnArray_checksThatArray() {
+    val vm = cappedViewModel(signedInRepository())
+    val urls = { n: Int -> (1..n).joinToString(",") { """{"url":"https://example.com/$it"}""" } }
+    vm.load("""{"small":[${urls(2)}],"big":[${urls(4)}]}""", name = "data.json")
+
+    vm.selectJsonArrayPath("big")
+    vm.settle()
+    vm.assertRejected(found = 4)
+    assertEquals("big", vm.uiState.value.selectedArrayPath)
+
+    vm.selectJsonArrayPath("small")
+    vm.settle()
+    assertNull(vm.uiState.value.parseError)
+    assertEquals(2, vm.uiState.value.readyLinkCount)
+    assertTrue(vm.uiState.value.canStartImport)
   }
 
   @Test
