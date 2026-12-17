@@ -4,9 +4,15 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.domain.model.CreateLinkRequest
+import me.azraftaohid.redirect.domain.model.ImportConflictMode
+import me.azraftaohid.redirect.domain.model.ImportLinkInput
+import me.azraftaohid.redirect.domain.model.LinkPatch
 import me.azraftaohid.redirect.domain.model.LinkSortOption
 import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.domain.model.StatusFilter
@@ -66,8 +72,13 @@ class DashboardViewModelTest {
 
     rec.path.startsWith("${FakeHttp.LINKS}/") && rec.request.method == "PATCH" -> {
       gate?.let { (at, latch) -> if (at == "patch") latch.await(5, TimeUnit.SECONDS) }
-      Reply(200, linkJson(rec.path.substringAfterLast('/').removePrefix("id-")))
+      patchReply(rec)
     }
+
+    rec.path == FakeHttp.IMPORT -> Reply(
+      200,
+      """{"version":1,"onConflict":"skip","summary":{"total":1,"created":1,"updated":0,"skipped":0,"failed":0}}""",
+    )
 
     rec.path == FakeHttp.LINKS && rec.request.method == "POST" -> {
       serverLinks = listOf("new") + serverLinks
@@ -83,11 +94,21 @@ class DashboardViewModelTest {
     else -> FakeHttp.principal()
   }
 
+  /** The patched link: the base link with the sent fields applied. */
+  private fun patchReply(rec: Recorded): Reply {
+    val slug = rec.path.substringAfterLast('/').removePrefix("id-")
+    val base = Json.parseToJsonElement(linkJson(slug)).jsonObject
+    val patch = Json.parseToJsonElement(rec.body).jsonObject
+    return Reply(200, JsonObject(base + patch).toString())
+  }
+
   private fun listRequests(): List<Recorded> = http.calls(FakeHttp.LINKS).filter { it.request.method == "GET" }
+
+  private lateinit var repo: RedirectRepository
 
   private fun viewModel(): DashboardViewModel {
     http.handler = ::handle
-    val repo = RedirectRepository(FakeCredentialStore(stale), http.apiClient())
+    repo = RedirectRepository(FakeCredentialStore(stale), http.apiClient())
     runBlocking { repo.ensureBootstrapped() }
     return DashboardViewModel(repo)
   }
@@ -111,8 +132,8 @@ class DashboardViewModelTest {
   @Test
   fun initialLoad_isFetchedOnce() {
     val vm = viewModel()
-    vm.loadInitialIfNeeded()
-    vm.loadInitialIfNeeded()
+    vm.setVisible(true)
+    vm.setVisible(true)
     vm.settle()
     drain()
 
@@ -123,7 +144,7 @@ class DashboardViewModelTest {
   @Test
   fun filterChanges_areSingleFlight_andTheLastOneWins() {
     val vm = viewModel()
-    vm.loadInitialIfNeeded()
+    vm.setVisible(true)
     vm.onStatusFilterChange(StatusFilter.ACTIVE_ONLY)
     vm.onSortOptionChange(LinkSortOption.OLDEST)
     vm.settle()
@@ -139,7 +160,7 @@ class DashboardViewModelTest {
   fun create_refreshesOnce_onTheFirstPage() {
     serverLinks = (0 until 25).map { "s$it" }
     val vm = viewModel()
-    vm.loadInitialIfNeeded()
+    vm.setVisible(true)
     vm.settle()
     vm.nextPage()
     awaitUntil { vm.uiState.value.links.firstOrNull()?.slug == "s20" }
@@ -160,7 +181,7 @@ class DashboardViewModelTest {
   fun deletingTheLastLinkOfAPage_stepsBackOnePage() {
     serverLinks = (0 until 21).map { "s$it" }
     val vm = viewModel()
-    vm.loadInitialIfNeeded()
+    vm.setVisible(true)
     vm.settle()
     vm.nextPage()
     awaitUntil { vm.uiState.value.links.map { it.slug } == listOf("s20") }
@@ -186,7 +207,7 @@ class DashboardViewModelTest {
   fun rapidNextTaps_whileAPageLoads_sendOneRequest_andDoNotOvershoot() {
     serverLinks = (0 until 99).map { "s$it" }
     val vm = viewModel()
-    vm.loadInitialIfNeeded()
+    vm.setVisible(true)
     vm.settle()
     val latch = CountDownLatch(1)
     gate = "20" to latch
@@ -211,7 +232,7 @@ class DashboardViewModelTest {
   fun failedNextPage_keepsTheOffsetOfTheShownLinks_andReenablesPaging() {
     serverLinks = (0 until 25).map { "s$it" }
     val vm = viewModel()
-    vm.loadInitialIfNeeded()
+    vm.setVisible(true)
     vm.settle()
     failOffset = "20"
 
@@ -236,7 +257,7 @@ class DashboardViewModelTest {
   fun refreshDeepInTheList_afterRemoteDeletes_jumpsToTheNewLastPage() {
     serverLinks = (0 until 200).map { "s$it" }
     val vm = viewModel()
-    vm.loadInitialIfNeeded()
+    vm.setVisible(true)
     vm.settle()
     vm.pageTo(180)
     val before = listRequests().size
@@ -257,7 +278,7 @@ class DashboardViewModelTest {
   fun refreshDeepInTheList_whenEverythingWasDeleted_showsTheEmptyStateInOneRequest() {
     serverLinks = (0 until 200).map { "s$it" }
     val vm = viewModel()
-    vm.loadInitialIfNeeded()
+    vm.setVisible(true)
     vm.settle()
     vm.pageTo(180)
     val before = listRequests().size
@@ -279,7 +300,7 @@ class DashboardViewModelTest {
   @Test
   fun toggleLinkActive_twiceBeforeThePatchFinishes_sendsOnePatch() {
     val vm = viewModel()
-    vm.loadInitialIfNeeded()
+    vm.setVisible(true)
     vm.settle()
     val link = vm.uiState.value.links.first()
     val latch = CountDownLatch(1)
@@ -299,7 +320,7 @@ class DashboardViewModelTest {
   @Test
   fun events_areBufferedUntilTheScreenCollects() {
     val vm = viewModel()
-    vm.loadInitialIfNeeded()
+    vm.setVisible(true)
     vm.settle()
 
     vm.onQuickUrlChange("https://example.com/new")
@@ -314,7 +335,7 @@ class DashboardViewModelTest {
   @Test
   fun search_isClampedTo200Characters() {
     val vm = viewModel()
-    vm.loadInitialIfNeeded()
+    vm.setVisible(true)
     vm.settle()
 
     vm.onSearchQueryChange("x".repeat(300))
@@ -323,5 +344,175 @@ class DashboardViewModelTest {
 
     assertEquals(200, ValidationUtils.MAX_SEARCH_LENGTH)
     assertEquals("x".repeat(200), listRequests().last().request.url.queryParameter("search"))
+  }
+
+  // --- L1: reloads that change nothing ---
+
+  private fun loadedViewModel(): DashboardViewModel = viewModel().also {
+    it.setVisible(true)
+    it.settle()
+  }
+
+  /** Runs [block], lets it settle, and returns how many list requests it sent. */
+  private fun DashboardViewModel.listRequestsDuring(block: DashboardViewModel.() -> Unit): Int {
+    val before = listRequests().size
+    block()
+    settle()
+    drain()
+    settle()
+    return listRequests().size - before
+  }
+
+  private fun DashboardViewModel.patchAndSettle(patch: LinkPatch, slug: String = "s1") {
+    runBlocking { repo.patchLink("id-$slug", patch) }
+    drain()
+  }
+
+  @Test
+  fun reselectingUnchangedState_sendsNoRequests() {
+    val vm = loadedViewModel()
+
+    val sent = vm.listRequestsDuring {
+      onStatusFilterChange(StatusFilter.ALL)
+      onSortOptionChange(LinkSortOption.NEWEST)
+      onTagFilterSelected(null)
+      onSearchQueryChange("   ")
+      Thread.sleep(50)
+      main.dispatcher.scheduler.advanceTimeBy(1_000)
+      submitSearchNow()
+      clearSearch()
+      resetAllFilters()
+    }
+
+    assertEquals(0, sent)
+  }
+
+  @Test
+  fun searchEditedBackToTheLoadedQuery_andSubmittedAgain_sendsNoRequests() {
+    val vm = loadedViewModel()
+    vm.onSearchQueryChange("s1")
+    vm.submitSearchNow()
+    vm.settle()
+
+    val sent = vm.listRequestsDuring {
+      onSearchQueryChange("s1 ")
+      onSearchQueryChange("s12")
+      onSearchQueryChange("s1")
+      main.dispatcher.scheduler.advanceTimeBy(1_000)
+      submitSearchNow()
+    }
+
+    assertEquals(0, sent)
+    assertEquals("s1", listRequests().last().request.url.queryParameter("search"))
+  }
+
+  @Test
+  fun submitSearchNow_afterAFailedLoad_retries() {
+    val vm = loadedViewModel()
+    failOffset = "0"
+    vm.refresh()
+    vm.settle()
+    assertNotNull(vm.uiState.value.error)
+    failOffset = null
+
+    assertEquals(1, vm.listRequestsDuring { submitSearchNow() })
+    assertNull(vm.uiState.value.error)
+  }
+
+  @Test
+  fun patchesThatCannotMoveTheLink_updateTheRowInPlace_withoutAReload() {
+    val vm = loadedViewModel()
+
+    fun row() = vm.uiState.value.links.single { it.slug == "s1" }
+
+    assertEquals(0, vm.listRequestsDuring { patchAndSettle(LinkPatch(isActive = false, hasIsActive = true)) })
+    assertFalse(row().isActive)
+    assertEquals(0, vm.listRequestsDuring { patchAndSettle(LinkPatch(title = "Renamed", hasTitle = true)) })
+    assertEquals("Renamed", row().title)
+  }
+
+  @Test
+  fun patchesThatCanMoveTheLink_reloadOnce() {
+    val cases: List<Pair<String, DashboardViewModel.() -> Unit>> = listOf(
+      "isActive under ACTIVE_ONLY" to { onStatusFilterChange(StatusFilter.ACTIVE_ONLY) },
+      "tags under a tag filter" to { onTagFilterSelected("docs") },
+      "title under a search" to {
+        onSearchQueryChange("s")
+        submitSearchNow()
+      },
+      "slug under SLUG_ASC" to { onSortOptionChange(LinkSortOption.SLUG_ASC) },
+      "any patch under RECENTLY_UPDATED" to { onSortOptionChange(LinkSortOption.RECENTLY_UPDATED) },
+    )
+    val patches = listOf(
+      LinkPatch(isActive = false, hasIsActive = true),
+      LinkPatch(tags = listOf("other"), hasTags = true),
+      LinkPatch(title = "Renamed", hasTitle = true),
+      LinkPatch(slug = "s1", hasSlug = true),
+      LinkPatch(forwardQuery = false, hasForwardQuery = true),
+    )
+    cases.zip(patches).forEach { (case, patch) ->
+      val vm = loadedViewModel()
+      case.second(vm)
+      vm.settle()
+
+      assertEquals(case.first, 1, vm.listRequestsDuring { patchAndSettle(patch) })
+    }
+  }
+
+  @Test
+  fun mutationsWhileHidden_reloadOnceWhenShown() {
+    val vm = loadedViewModel()
+    vm.onStatusFilterChange(StatusFilter.ACTIVE_ONLY)
+    vm.settle()
+    vm.setVisible(false)
+
+    val whileHidden = vm.listRequestsDuring {
+      runBlocking {
+        repo.createLink(CreateLinkRequest(targetUrl = "https://example.com/new"))
+        repo.deleteLink("id-s2")
+        repo.importLinks(
+          listOf(ImportLinkInput(slug = "imp1", targetUrl = "https://example.com/i")),
+          ImportConflictMode.SKIP,
+        )
+        repo.patchLink("id-s1", LinkPatch(isActive = false, hasIsActive = true))
+      }
+      drain()
+    }
+    assertEquals(0, whileHidden)
+
+    assertEquals(1, vm.listRequestsDuring { setVisible(true) })
+  }
+
+  @Test
+  fun eachHiddenMutationKind_marksStale() {
+    val mutations: List<suspend RedirectRepository.() -> Unit> = listOf(
+      { createLink(CreateLinkRequest(targetUrl = "https://example.com/new")) },
+      { deleteLink("id-s2") },
+      {
+        importLinks(
+          listOf(ImportLinkInput(slug = "imp1", targetUrl = "https://example.com/i")),
+          ImportConflictMode.SKIP,
+        )
+      },
+    )
+    mutations.forEach { mutate ->
+      val vm = loadedViewModel()
+      vm.setVisible(false)
+      assertEquals(0, vm.listRequestsDuring { runBlocking { repo.mutate() } })
+      assertEquals(1, vm.listRequestsDuring { setVisible(true) })
+    }
+  }
+
+  @Test
+  fun showingAgainWithoutMutations_sendsNoRequests() {
+    val vm = loadedViewModel()
+
+    val sent = vm.listRequestsDuring {
+      setVisible(false)
+      setVisible(true)
+      setVisible(true)
+    }
+
+    assertEquals(0, sent)
   }
 }

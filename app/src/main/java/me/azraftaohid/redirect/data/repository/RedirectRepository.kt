@@ -413,19 +413,25 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
     api.listLinks(cfg, search, tag, slug, targetUrl, statusFilter, sortOption, limit, offset)
   }
 
-  private val _linksVersion = MutableStateFlow(0)
-  val linksVersion: StateFlow<Int> = _linksVersion.asStateFlow()
+  private val _linksRevision = MutableStateFlow(LinksRevision())
+
+  /** Bumped by every successful link mutation, carrying the latest one so lists can skip reloads it cannot affect. */
+  val linksRevision: StateFlow<LinksRevision> = _linksRevision.asStateFlow()
+
+  private fun recordMutation(mutation: LinksMutation) {
+    _linksRevision.update { LinksRevision(version = it.version + 1, lastMutation = mutation) }
+  }
 
   suspend fun createLink(request: CreateLinkRequest): LinkRecord = runAuthenticated { cfg ->
-    api.createLink(cfg, request).also { _linksVersion.update { v -> v + 1 } }
+    api.createLink(cfg, request).also { recordMutation(LinksMutation.Created(it)) }
   }
 
   suspend fun patchLink(id: String, patch: LinkPatch): LinkRecord = runAuthenticated { cfg ->
-    api.patchLink(cfg, id, patch).also { _linksVersion.update { v -> v + 1 } }
+    api.patchLink(cfg, id, patch).also { recordMutation(LinksMutation.Updated(it, patch)) }
   }
 
   suspend fun deleteLink(id: String): DeleteResult = runAuthenticated { cfg ->
-    api.deleteLink(cfg, id).also { _linksVersion.update { v -> v + 1 } }
+    api.deleteLink(cfg, id).also { recordMutation(LinksMutation.Deleted(id)) }
   }
 
   suspend fun getLinkStats(id: String, days: Int): LinkStatsResponse = runAuthenticated { cfg ->
@@ -576,7 +582,7 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
         onProgress(offset, items.size)
       }
     } finally {
-      if (offset > startIndex) _linksVersion.update { v -> v + 1 }
+      if (offset > startIndex) recordMutation(LinksMutation.BulkImported)
     }
     return report
   }
@@ -619,3 +625,14 @@ class RedirectRepository(private val credentials: CredentialStore, private val a
     const val MAX_EXPORT_PAGES = 200
   }
 }
+
+/** A link mutation that succeeded on the server. */
+sealed interface LinksMutation {
+  data class Created(val link: LinkRecord) : LinksMutation
+  data class Updated(val link: LinkRecord, val patch: LinkPatch) : LinksMutation
+  data class Deleted(val id: String) : LinksMutation
+  data object BulkImported : LinksMutation
+}
+
+/** [version] counts mutations; a collector that skipped versions only knows [lastMutation], so it must reload. */
+data class LinksRevision(val version: Int = 0, val lastMutation: LinksMutation? = null)

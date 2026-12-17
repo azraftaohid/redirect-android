@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import me.azraftaohid.redirect.data.repository.LinksMutation
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.domain.model.CreateLinkRequest
 import me.azraftaohid.redirect.domain.model.LinkPatch
@@ -70,28 +71,70 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
   /** The one list request in flight; each new fetch cancels it (§5.3). */
   private var fetchJob: Job? = null
 
-  /** Set by a create: the refresh it triggers shows the first page, where the new link is. */
+  /** Set by a create: the reload it triggers shows the first page, where the new link is. */
   private var showFirstPageOnNextRefresh = false
 
+  /** The trimmed search of the list on screen or in flight; the server trims it the same way. */
+  private var lastRequestedSearch = ""
+
+  private var isScreenVisible = false
+  private var hasLoadedOnce = false
+
+  /** A mutation arrived while the screen was hidden; the next [setVisible] reloads once. */
+  private var isStale = false
+
   init {
-    // Every successful mutation bumps linksVersion, which is the only refresh after create, patch or delete.
+    // Every successful mutation bumps linksRevision, which is the only refresh after create, patch or delete.
     viewModelScope.launch {
-      var lastSeenVersion = repository.linksVersion.value
-      repository.linksVersion.collect { version ->
-        if (version != lastSeenVersion) {
-          lastSeenVersion = version
-          if (showFirstPageOnNextRefresh) {
-            showFirstPageOnNextRefresh = false
-            _uiState.update { it.copy(offset = 0) }
-          }
-          fetchLinks(isRefresh = false)
-        }
+      var lastSeenVersion = repository.linksRevision.value.version
+      repository.linksRevision.collect { rev ->
+        if (rev.version <= lastSeenVersion) return@collect
+        val isSingleStep = rev.version == lastSeenVersion + 1
+        lastSeenVersion = rev.version
+        onLinksMutated(rev.lastMutation, isSingleStep)
       }
     }
   }
 
-  fun loadInitialIfNeeded() {
-    if (fetchJob == null) fetchLinks(isRefresh = false)
+  private fun onLinksMutated(mutation: LinksMutation?, isSingleStep: Boolean) {
+    if (isSingleStep && mutation is LinksMutation.Updated) {
+      val updated = mutation.link
+      _uiState.update { state -> state.copy(links = state.links.map { if (it.id == updated.id) updated else it }) }
+      if (!canChangeMembershipOrOrder(mutation.patch, _uiState.value)) return
+    }
+    if (mutation is LinksMutation.Created) showFirstPageOnNextRefresh = true
+    // Skipped versions are unknown mutations: reload. Before the first load there is nothing to refresh.
+    if (!hasLoadedOnce) return
+    if (isScreenVisible) reload() else isStale = true
+  }
+
+  /** Whether [patch] can move a link into, out of, or within the current query's results. */
+  private fun canChangeMembershipOrOrder(patch: LinkPatch, state: DashboardUiState): Boolean =
+    state.sortOption == LinkSortOption.RECENTLY_UPDATED ||
+      (state.sortOption == LinkSortOption.SLUG_ASC && patch.hasSlug) ||
+      (state.statusFilter != StatusFilter.ALL && patch.hasIsActive) ||
+      (state.activeTag != null && patch.hasTags) ||
+      (state.searchQuery.isNotBlank() && (patch.hasSlug || patch.hasTargetUrl || patch.hasTitle || patch.hasTags))
+
+  private fun reload() {
+    if (showFirstPageOnNextRefresh) {
+      showFirstPageOnNextRefresh = false
+      _uiState.update { it.copy(offset = 0) }
+    }
+    fetchLinks(isRefresh = false)
+  }
+
+  /** Loads the first time the screen is shown, and reloads once if links changed while it was hidden. */
+  fun setVisible(visible: Boolean) {
+    isScreenVisible = visible
+    if (!visible) return
+    if (!hasLoadedOnce) {
+      hasLoadedOnce = true
+      showFirstPageOnNextRefresh = false
+      fetchLinks(isRefresh = false)
+    } else if (isStale) {
+      reload()
+    }
   }
 
   fun refresh() {
@@ -114,7 +157,6 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
     }
     _uiState.update { it.copy(isQuickShortening = true, quickError = null) }
     viewModelScope.launch {
-      showFirstPageOnNextRefresh = true
       runSuspendCatching { repository.createLink(CreateLinkRequest(targetUrl = normalized)) }
         .onSuccess { created ->
           val shortUrl = ValidationUtils.buildShortUrl(serverBase, created.slug)
@@ -122,7 +164,6 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
           _events.send(DashboardEvent.LinkShortenedAndCopied(created, shortUrl))
         }
         .onFailure { e ->
-          showFirstPageOnNextRefresh = false
           _uiState.update { it.copy(isQuickShortening = false, quickError = e.message ?: "Failed to shorten link.") }
         }
     }
@@ -132,6 +173,8 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
     val clamped = query.take(ValidationUtils.MAX_SEARCH_LENGTH)
     _uiState.update { it.copy(searchQuery = clamped) }
     searchDebounceJob?.cancel()
+    // Whitespace, or editing back to the loaded query, changes nothing the server sees.
+    if (clamped.trim() == lastRequestedSearch) return
     searchDebounceJob = viewModelScope.launch {
       delay(400L)
       _uiState.update { it.copy(offset = 0) }
@@ -141,34 +184,51 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
 
   fun submitSearchNow() {
     searchDebounceJob?.cancel()
+    val state = _uiState.value
+    val isLoaded = state.searchQuery.trim() == lastRequestedSearch && state.error == null
+    if (isLoaded && state.offset == 0 && !state.isFetching) return
     _uiState.update { it.copy(offset = 0) }
-    fetchLinks(isRefresh = false, searchOverride = _uiState.value.searchQuery)
+    fetchLinks(isRefresh = false, searchOverride = state.searchQuery)
   }
 
   fun clearSearch() {
     searchDebounceJob?.cancel()
-    _uiState.update { it.copy(searchQuery = "", offset = 0) }
-    fetchLinks(isRefresh = false, searchOverride = "")
+    val state = _uiState.value
+    val needsFetch = lastRequestedSearch.isNotEmpty() || state.offset != 0 || state.error != null
+    if (state.searchQuery.isEmpty() && !needsFetch) return
+    _uiState.update { it.copy(searchQuery = "", offset = if (needsFetch) 0 else it.offset) }
+    if (needsFetch) fetchLinks(isRefresh = false, searchOverride = "")
   }
 
   fun onStatusFilterChange(filter: StatusFilter) {
+    if (filter == _uiState.value.statusFilter) return
     _uiState.update { it.copy(statusFilter = filter, offset = 0) }
     fetchLinks(isRefresh = false)
   }
 
   fun onSortOptionChange(option: LinkSortOption) {
+    if (option == _uiState.value.sortOption) return
     _uiState.update { it.copy(sortOption = option, offset = 0) }
     fetchLinks(isRefresh = false)
   }
 
   fun onTagFilterSelected(tag: String?) {
-    val next = if (_uiState.value.activeTag == tag) null else tag
+    val activeTag = _uiState.value.activeTag
+    val next = if (activeTag == tag) null else tag
+    if (next == activeTag) return
     _uiState.update { it.copy(activeTag = next, offset = 0) }
     fetchLinks(isRefresh = false)
   }
 
   fun resetAllFilters() {
     searchDebounceJob?.cancel()
+    val state = _uiState.value
+    val isDefault = state.searchQuery.isEmpty() &&
+      state.statusFilter == StatusFilter.ALL &&
+      state.sortOption == LinkSortOption.NEWEST &&
+      state.activeTag == null &&
+      state.offset == 0
+    if (isDefault && lastRequestedSearch.isEmpty() && state.error == null) return
     _uiState.update {
       it.copy(
         searchQuery = "",
@@ -253,7 +313,6 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
     if (_uiState.value.isFormSubmitting) return
     _uiState.update { it.copy(isFormSubmitting = true, formError = null) }
     viewModelScope.launch {
-      showFirstPageOnNextRefresh = true
       runSuspendCatching { repository.createLink(request) }
         .onSuccess { created ->
           val shortUrl = ValidationUtils.buildShortUrl(repository.session.value.config.baseUrl, created.slug)
@@ -261,7 +320,6 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
           _events.send(DashboardEvent.LinkShortenedAndCopied(created, shortUrl))
         }
         .onFailure { e ->
-          showFirstPageOnNextRefresh = false
           _uiState.update { it.copy(isFormSubmitting = false, formError = e.message ?: "Failed to create link.") }
         }
     }
@@ -326,6 +384,8 @@ class DashboardViewModel(private val repository: RedirectRepository) : ViewModel
     fetchJob?.cancel()
     val state = _uiState.value
     val effectiveSearch = searchOverride ?: state.searchQuery
+    lastRequestedSearch = effectiveSearch.trim()
+    isStale = false
     // Set before launching, so a second tap in the same frame already sees the load.
     _uiState.update {
       it.copy(

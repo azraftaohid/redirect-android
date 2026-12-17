@@ -171,6 +171,8 @@ private fun SessionContent(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val isOnStats = currentDestination?.hasRoute<StatsRoute>() == true
+    // A pending share leaves Links without showing it, so Links must not load for it.
+    val isLinksVisible = currentDestination?.hasRoute<LinksRoute>() == true && pendingShare == null
 
     val navigateToTab: (Any) -> Unit = { route ->
       navController.navigate(route) {
@@ -295,6 +297,7 @@ private fun SessionContent(
                     serverBaseUrl = session.config.baseUrl,
                     snackbarHostState = snackbarHostState,
                     onNavigateToStats = { linkId -> navController.navigate(StatsRoute(linkId)) },
+                    isVisible = isLinksVisible,
                   )
                 }
                 composable<ShareRoute> {

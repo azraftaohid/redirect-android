@@ -24,6 +24,7 @@ import me.azraftaohid.redirect.ui.screens.dashboard.DashboardViewModel
 import me.azraftaohid.redirect.ui.screens.settings.ImportViewModel
 import me.azraftaohid.redirect.ui.screens.settings.SettingsViewModel
 import me.azraftaohid.redirect.ui.screens.share.ShareViewModel
+import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
@@ -40,17 +41,22 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Answers the endpoints a signed-in session touches on launch. */
 class FakeRedirectServer : Interceptor {
   val verifyCalls = AtomicInteger()
 
+  /** Every `GET /api/v1/links` URL, in order. */
+  val linkListUrls: MutableList<HttpUrl> = CopyOnWriteArrayList()
+
   /** While set, every endpoint answers `401`, as after the token was revoked elsewhere. */
   @Volatile var unauthorized = false
 
   override fun intercept(chain: Interceptor.Chain): Response {
     val request = chain.request()
+    if (request.method == "GET" && request.url.encodedPath == "/api/v1/links") linkListUrls += request.url
     val (code, body) = when (if (unauthorized) "401" else request.url.encodedPath) {
       "401" -> 401 to """{"error":{"code":"unauthorized","message":"Unauthorized"}}"""
 
@@ -186,6 +192,29 @@ class SessionUiTest {
     scenario.recreate()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("nav_tab_links").assertIsSelected()
+  }
+
+  /** Requests for the Links page itself, not the Share screen's filtered duplicate checks. */
+  private fun unfilteredLinkLists(): List<HttpUrl> = app.server.linkListUrls.filter { url ->
+    url.queryParameter("targetUrl") == null && url.queryParameter("slug") == null &&
+      url.queryParameter("search") == null
+  }
+
+  @Test
+  fun coldStartWithAShare_doesNotLoadLinks_untilTheLinksTabIsShown() {
+    launch(shareIntent())
+    signIn()
+    composeRule.onNodeWithTag("nav_tab_share").assertIsSelected()
+    // A load would be sent from an OkHttp thread: give it time to show up.
+    Thread.sleep(200)
+    composeRule.waitForIdle()
+    assertEquals("Links was never shown", emptyList<HttpUrl>(), unfilteredLinkLists())
+
+    composeRule.onNodeWithTag("nav_tab_links").performClick()
+    composeRule.waitUntil(BOOTSTRAP_TIMEOUT_MS) { unfilteredLinkLists().isNotEmpty() }
+    composeRule.waitForIdle()
+    Thread.sleep(200)
+    assertEquals(1, unfilteredLinkLists().size)
   }
 
   @Test

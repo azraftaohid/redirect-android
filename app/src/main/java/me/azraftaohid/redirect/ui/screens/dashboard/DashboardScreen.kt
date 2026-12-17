@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +85,7 @@ fun DashboardScreen(
   snackbarHostState: SnackbarHostState,
   onNavigateToStats: (String) -> Unit,
   modifier: Modifier = Modifier,
+  isVisible: Boolean = true,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val clipboard = LocalClipboard.current
@@ -93,8 +95,11 @@ fun DashboardScreen(
   var statusMenuExpanded by remember { mutableStateOf(false) }
   var sortMenuExpanded by remember { mutableStateOf(false) }
 
-  LaunchedEffect(Unit) {
-    viewModel.loadInitialIfNeeded()
+  LaunchedEffect(viewModel, isVisible) {
+    viewModel.setVisible(isVisible)
+  }
+  DisposableEffect(viewModel) {
+    onDispose { viewModel.setVisible(false) }
   }
 
   LaunchedEffect(viewModel) {
