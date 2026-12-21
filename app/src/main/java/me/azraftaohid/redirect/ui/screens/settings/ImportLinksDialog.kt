@@ -564,7 +564,7 @@ private fun SourceFileCard(state: ImportDialogState, onPickFile: () -> Unit, onT
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Surface(
-          color = MaterialTheme.colorScheme.surfaceContainerHigh,
+          color = MaterialTheme.colorScheme.surfaceContainer,
           shape = MaterialTheme.shapes.medium,
           modifier = Modifier.size(44.dp),
         ) {

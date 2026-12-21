@@ -688,7 +688,8 @@ fun SettingsScreen(
             color = semantic.warningText,
           )
           Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             shape = MaterialTheme.shapes.small,
             modifier = Modifier.fillMaxWidth(),
           ) {

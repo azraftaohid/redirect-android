@@ -469,7 +469,7 @@ fun ImportPreflightAndPreviewCard(transformedResult: TransformMappedRowsResult, 
                   )
                   Spacer(Modifier.width(8.dp))
                   Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = MaterialTheme.shapes.extraSmall,
                   ) {
                     Text(
