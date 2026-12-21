@@ -130,7 +130,8 @@ How the rules are enforced:
   an unreadable blob or key → delete both and return `wasReset = true`; a save failure → throw; **no plaintext fallback anywhere**.
   Call it only from the repository, on `Dispatchers.IO`. No `security-crypto` or Tink after Step 5. Tests use `FakeCredentialStore`.
 - **Cleartext:** `http://` is allowed for **any** host in release (`android:usesCleartextTraffic="true"`): no host or
-  private-address check, never a `network_security_config.xml`. `AuthScreen`/`SettingsScreen` warn persistently on `http://`.
+  private-address check, never a `network_security_config.xml`. `AuthScreen` warns persistently on `http://`;
+  the warning is hidden after sign-in (`SettingsScreen` does not show it).
 - **Redirects:** keep `followRedirects(false)` and `followSslRedirects(false)`.
   - A 3xx to the same host on `https://` → `RedirectApiException(code = "https_redirect")`. Any other 3xx → `AccessSessionExpiredException`.
   - A `<500` HTML response with no redirect → the "Server returned HTML instead of JSON" diagnosis.
