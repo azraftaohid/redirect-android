@@ -132,7 +132,7 @@ class AppViewModelTest {
 
     runBlocking { repo.listLinks() }
 
-    awaitCondition("principal re-verified") { repo.session.value.principal != null }
+    awaitCondition("principal re-verified") { vm.uiState.value.session.principal != null }
     assertEquals(2, http.calls(VERIFY).size)
     assertEquals("env", vm.uiState.value.session.principal?.kind)
 
