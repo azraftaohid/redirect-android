@@ -164,9 +164,10 @@ class SettingsScreenUiTest {
   }
 
   @Test
-  fun httpServer_showsPersistentInsecureWarning() {
+  fun httpServer_hidesInsecureWarningAfterSignIn() {
     setSettings(signedInRepository(baseUrl = "http://10.0.2.2:8787"))
-    composeRule.onNodeWithTag("insecure_connection_warning").assertIsDisplayed()
+    composeRule.onNodeWithText("http://10.0.2.2:8787").assertIsDisplayed()
+    composeRule.onNodeWithTag("insecure_connection_warning").assertDoesNotExist()
   }
 
   @Test

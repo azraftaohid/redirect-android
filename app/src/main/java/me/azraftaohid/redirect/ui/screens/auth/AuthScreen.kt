@@ -464,7 +464,7 @@ fun AuthScreen(viewModel: AuthViewModel, modifier: Modifier = Modifier) {
 
 /** Persistent notice for an `http://` server URL (§4.2). Cleartext is allowed for any host (D3, D12). */
 @Composable
-fun InsecureConnectionWarning(modifier: Modifier = Modifier) {
+private fun InsecureConnectionWarning(modifier: Modifier = Modifier) {
   val semantic = LocalSemanticColors.current
   Surface(
     color = semantic.warningBg,
@@ -494,5 +494,5 @@ fun InsecureConnectionWarning(modifier: Modifier = Modifier) {
   }
 }
 
-const val INSECURE_CONNECTION_WARNING =
+private const val INSECURE_CONNECTION_WARNING =
   "Unencrypted connection: your API token and Zero Trust secret are sent in plain text."

@@ -78,11 +78,9 @@ import kotlinx.coroutines.launch
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.util.DateUtils
-import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.platform.sensitiveClipData
 import me.azraftaohid.redirect.ui.components.StatusPill
 import me.azraftaohid.redirect.ui.components.maskSecretSemantics
-import me.azraftaohid.redirect.ui.screens.auth.InsecureConnectionWarning
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
@@ -155,9 +153,6 @@ fun SettingsScreen(
             value = session.config.baseUrl,
             mono = true,
           )
-          if (ValidationUtils.usesCleartext(session.config.baseUrl)) {
-            InsecureConnectionWarning()
-          }
 
           val zeroTrustStatus: @Composable (Modifier) -> Unit = { statusModifier ->
             Column(modifier = statusModifier) {
