@@ -6,10 +6,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -299,38 +301,57 @@ fun LinkStatsScreen(
 
       // 2x2 KPI Grid
       item(key = "kpi_grid") {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val lastClickedAt = link.lastClickedAt?.takeIf { it.isNotBlank() }
+        Column(
+          modifier = Modifier.testTag("stats_kpi_grid"),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
           Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             KpiCard(
               label = stringResource(R.string.stats_total_clicks),
               value = link.clickCount.toString(),
-              modifier = Modifier.weight(1f),
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
             )
             KpiCard(
               label = stringResource(R.string.stats_period_clicks),
               value = uiState.periodClicks.toString(),
-              modifier = Modifier.weight(1f),
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
             )
           }
           Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
+            val peakDay = uiState.peakDay
             KpiCard(
               label = stringResource(R.string.stats_peak_day),
-              value = uiState.peakDay?.let { "${it.day} (${it.clicks})" } ?: "—",
+              value = peakDay?.let { DateUtils.formatUtcDayDisplay(it.day).ifEmpty { it.day } } ?: "—",
+              subtitle = peakDay?.let { if (it.clicks == 1) "1 click" else "${it.clicks} clicks" },
               smallValue = true,
-              modifier = Modifier.weight(1f),
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
             )
             KpiCard(
               label = stringResource(R.string.stats_last_clicked),
-              value = link.lastClickedAt?.let { DateUtils.formatLocalDateTime(it) }
+              value = lastClickedAt?.let { DateUtils.formatLocalDate(it) }
                 ?: stringResource(R.string.stats_never),
+              subtitle = lastClickedAt?.let { DateUtils.formatLocalTime(it) },
               smallValue = true,
-              modifier = Modifier.weight(1f),
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
             )
           }
         }
@@ -451,7 +472,13 @@ fun LinkStatsScreen(
 }
 
 @Composable
-private fun KpiCard(label: String, value: String, modifier: Modifier = Modifier, smallValue: Boolean = false) {
+private fun KpiCard(
+  label: String,
+  value: String,
+  modifier: Modifier = Modifier,
+  subtitle: String? = null,
+  smallValue: Boolean = false,
+) {
   Card(
     modifier = modifier,
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -474,6 +501,15 @@ private fun KpiCard(label: String, value: String, modifier: Modifier = Modifier,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
+      if (!subtitle.isNullOrEmpty()) {
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
     }
   }
 }

@@ -2,16 +2,19 @@ package me.azraftaohid.redirect.ui.screens.stats
 
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToNode
 import kotlinx.coroutines.runBlocking
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.domain.model.ServerConfig
+import me.azraftaohid.redirect.domain.util.DateUtils
 import me.azraftaohid.redirect.testing.FakeHttp
 import me.azraftaohid.redirect.testing.Reply
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
@@ -22,6 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.TimeZone
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -29,13 +33,16 @@ class LinkStatsScreenUiTest {
   @get:Rule
   val composeRule = createComposeRule()
 
+  private var lastClickedAt: String? = null
+  private var dailyJson: String =
+    """[{"day":"2026-01-01","clicks":2},{"day":"2026-01-02","clicks":5},{"day":"2026-01-03","clicks":1}]"""
+
   private val http = FakeHttp { rec ->
     if (rec.path == "/api/v1/links/id-abc/stats") {
       Reply(
         200,
-        """{"link":${sampleLinkJson("abc")},"range":{"days":7,"from":"2026-01-01","to":"2026-01-03"},""" +
-          """"daily":[{"day":"2026-01-01","clicks":2},{"day":"2026-01-02","clicks":5},""" +
-          """{"day":"2026-01-03","clicks":1}],""" +
+        """{"link":${sampleLinkJson("abc", lastClickedAt = lastClickedAt)},""" +
+          """"range":{"days":7,"from":"2026-01-01","to":"2026-01-03"},"daily":$dailyJson,""" +
           """"dimensions":{"country":[{"value":"US","clicks":6}],"referrer":[{"value":"(direct)","clicks":8}]}}""",
       )
     } else {
@@ -82,5 +89,48 @@ class LinkStatsScreenUiTest {
     scrollTo("daily_clicks_chart")
     composeRule.onNodeWithTag("daily_clicks_chart")
       .assertContentDescriptionEquals("Daily clicks 2026-01-01–2026-01-03: total 8, peak 5 on 2026-01-02")
+  }
+
+  @Test
+  fun kpiCards_showPeakDayAndLastClickedAsDateWithSubtitle() {
+    val originalZone = TimeZone.getDefault()
+    TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
+    try {
+      val iso = "2026-01-03T15:19:00.000Z"
+      lastClickedAt = iso
+      setStats()
+      scrollTo("stats_kpi_grid")
+      // Peak day stays on its UTC day even though the default zone is UTC-5.
+      composeRule.onNodeWithText("Jan 2, 2026").assertIsDisplayed()
+      composeRule.onNodeWithText("5 clicks").assertIsDisplayed()
+      composeRule.onNodeWithText("Jan 3, 2026").assertIsDisplayed()
+      composeRule.onNodeWithText(DateUtils.formatLocalTime(iso)).assertIsDisplayed()
+      composeRule.onNodeWithText("Never").assertDoesNotExist()
+      composeRule.assertActionableNodesLabeled()
+    } finally {
+      TimeZone.setDefault(originalZone)
+    }
+  }
+
+  @Test
+  fun kpiCards_singleClickPeakDayUsesSingularSubtitle() {
+    dailyJson = """[{"day":"2026-01-02","clicks":1}]"""
+    setStats()
+    scrollTo("stats_kpi_grid")
+    composeRule.onNodeWithText("Jan 2, 2026").assertIsDisplayed()
+    composeRule.onNodeWithText("1 click").assertIsDisplayed()
+  }
+
+  @Test
+  fun kpiCards_fallBackToDashAndNeverWithoutSubtitles() {
+    dailyJson = "[]"
+    lastClickedAt = null
+    setStats()
+    scrollTo("stats_kpi_grid")
+    composeRule.onNodeWithText("—").assertIsDisplayed()
+    composeRule.onNodeWithText("Never").assertIsDisplayed()
+    composeRule.onNodeWithText("0 clicks").assertDoesNotExist()
+    composeRule.onNodeWithText("1 click").assertDoesNotExist()
+    composeRule.assertActionableNodesLabeled()
   }
 }

@@ -31,6 +31,14 @@ object DateUtils {
   private val localDateOnlyFormat: SimpleDateFormat
     get() = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
 
+  private val localTimeOnlyFormat: SimpleDateFormat
+    get() = SimpleDateFormat("h:mm a", Locale.getDefault())
+
+  private val utcDayDisplayFormat: SimpleDateFormat
+    get() = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).apply {
+      timeZone = utcTimeZone
+    }
+
   private val utcDayFormat: SimpleDateFormat
     get() = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
       timeZone = utcTimeZone
@@ -71,6 +79,17 @@ object DateUtils {
   fun formatLocalDate(iso: String?): String {
     val millis = parseIsoUtc(iso) ?: return ""
     return localDateOnlyFormat.format(Date(millis))
+  }
+
+  fun formatLocalTime(iso: String?): String {
+    val millis = parseIsoUtc(iso) ?: return ""
+    return localTimeOnlyFormat.format(Date(millis))
+  }
+
+  /** Formats a UTC `yyyy-MM-dd` day as `MMM d, yyyy` without shifting it into the local zone; `""` if unparseable. */
+  fun formatUtcDayDisplay(day: String): String {
+    val millis = parseUtcDay(day) ?: return ""
+    return utcDayDisplayFormat.format(Date(millis))
   }
 
   fun isLinkExpired(expiresAt: String?, nowMillis: Long = System.currentTimeMillis()): Boolean {

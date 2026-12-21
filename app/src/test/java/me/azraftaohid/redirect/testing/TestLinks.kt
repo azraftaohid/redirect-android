@@ -24,7 +24,8 @@ fun sampleLink(
 )
 
 /** The JSON of [sampleLink], for [FakeHttp] replies. */
-fun sampleLinkJson(slug: String, tags: List<String> = listOf("docs")): String =
+fun sampleLinkJson(slug: String, tags: List<String> = listOf("docs"), lastClickedAt: String? = null): String =
   """{"id":"id-$slug","slug":"$slug","targetUrl":"https://example.com/$slug","title":"Link $slug",""" +
     """"statusCode":307,"tags":[${tags.joinToString(",") { "\"$it\"" }}],"isActive":true,"forwardQuery":true,""" +
-    """"clickCount":3,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}"""
+    """"clickCount":3,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"""" +
+    (lastClickedAt?.let { ""","lastClickedAt":"$it"""" } ?: "") + "}"
