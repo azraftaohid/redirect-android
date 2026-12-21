@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
@@ -746,7 +748,7 @@ private fun FormatOptionsCard(
 
       if (showCsvOptions) {
         Text("CSV Parsing Options", style = MaterialTheme.typography.titleSmall)
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
           CsvDelimiterOption.entries.forEachIndexed { idx, option ->
             val shortLabel = when (option) {
               CsvDelimiterOption.AUTO -> {
@@ -768,7 +770,7 @@ private fun FormatOptionsCard(
                 count = CsvDelimiterOption.entries.size,
               ),
               enabled = !state.isImporting,
-              modifier = Modifier.testTag("import_csv_delimiter_${option.name.lowercase()}"),
+              modifier = Modifier.fillMaxHeight().testTag("import_csv_delimiter_${option.name.lowercase()}"),
             ) {
               Text(shortLabel, textAlign = TextAlign.Center)
             }
@@ -839,14 +841,14 @@ private fun SlashDateOrderCard(state: ImportDialogState, onSlashDateOrderChange:
     ) {
       Text("Slash Dates (nn/nn/YYYY)", style = MaterialTheme.typography.titleSmall)
       val options = listOf(SlashDateOrder.MONTH_FIRST to "Month/Day/Year", SlashDateOrder.DAY_FIRST to "Day/Month/Year")
-      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
         options.forEachIndexed { idx, (order, label) ->
           SegmentedButton(
             selected = state.slashDateOrder == order,
             onClick = { onSlashDateOrderChange(order) },
             shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
             enabled = !state.isImporting,
-            modifier = Modifier.testTag("import_slash_date_${order.name.lowercase()}"),
+            modifier = Modifier.fillMaxHeight().testTag("import_slash_date_${order.name.lowercase()}"),
           ) {
             Text(label, textAlign = TextAlign.Center)
           }
@@ -953,13 +955,13 @@ private fun ConflictResolutionCard(state: ImportDialogState, onConflictModeChang
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       Text("On Slug Conflict", style = MaterialTheme.typography.titleSmall)
-      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
         SegmentedButton(
           selected = state.conflictMode == ImportConflictMode.SKIP,
           onClick = { if (!state.isImporting) onConflictModeChange(ImportConflictMode.SKIP) },
           shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
           enabled = !state.isImporting,
-          modifier = Modifier.testTag("import_mode_skip"),
+          modifier = Modifier.fillMaxHeight().testTag("import_mode_skip"),
         ) {
           Text(stringResource(R.string.import_conflict_skip), textAlign = TextAlign.Center)
         }
@@ -968,7 +970,7 @@ private fun ConflictResolutionCard(state: ImportDialogState, onConflictModeChang
           onClick = { if (!state.isImporting) onConflictModeChange(ImportConflictMode.OVERWRITE) },
           shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
           enabled = !state.isImporting,
-          modifier = Modifier.testTag("import_mode_overwrite"),
+          modifier = Modifier.fillMaxHeight().testTag("import_mode_overwrite"),
         ) {
           Text(stringResource(R.string.import_conflict_overwrite), textAlign = TextAlign.Center)
         }

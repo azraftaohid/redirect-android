@@ -93,8 +93,8 @@
 
     <!-- QR Code -->
     <string name="qr_title">QR Code</string>
-    <string name="qr_share_image">Share Image</string>
-    <string name="qr_save_png">Save PNG</string>
+    <string name="qr_share_image">Share</string>
+    <string name="qr_save_png">Save</string>
     <string name="qr_saved_success">QR PNG saved</string>
     <string name="qr_close">Close</string>
 
@@ -134,8 +134,8 @@
     <string name="settings_export_json">Export All Links (JSON)</string>
     <string name="settings_import_json">Import Links (JSON / CSV)</string>
     <string name="import_title">Import Links</string>
-    <string name="import_conflict_skip">Skip existing slugs</string>
-    <string name="import_conflict_overwrite">Overwrite existing slugs</string>
+    <string name="import_conflict_skip">Skip</string>
+    <string name="import_conflict_overwrite">Overwrite</string>
     <string name="import_select_file">Choose JSON or CSV File</string>
     <string name="import_start">Start Import</string>
     <string name="import_copy_slugs">Copy Slugs</string>

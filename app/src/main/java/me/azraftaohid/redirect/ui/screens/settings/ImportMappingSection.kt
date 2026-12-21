@@ -6,9 +6,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -543,7 +546,7 @@ private fun FieldMappingItem(
       )
     }
 
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
       modeOptions.forEachIndexed { idx, (mode, label) ->
         val tagSuffix = when (mode) {
           FieldMappingMode.OMIT -> "omit"
@@ -555,7 +558,7 @@ private fun FieldMappingItem(
           onClick = { if (enabled) onModeChange(mode) },
           shape = SegmentedButtonDefaults.itemShape(index = idx, count = modeOptions.size),
           enabled = enabled,
-          modifier = Modifier.testTag("mapping_mode_${field.key}_$tagSuffix"),
+          modifier = Modifier.fillMaxHeight().testTag("mapping_mode_${field.key}_$tagSuffix"),
         ) {
           Text(label, textAlign = TextAlign.Center)
         }
@@ -653,7 +656,7 @@ private fun FieldMappingItem(
       FieldMappingMode.CONSTANT -> {
         when (field) {
           ImportTargetField.STATUS_CODE -> {
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
               ValidationUtils.REDIRECT_STATUS_CODES.forEachIndexed { idx, code ->
                 SegmentedButton(
                   selected = entry.constantValue == code.toString(),
@@ -663,6 +666,7 @@ private fun FieldMappingItem(
                     count = ValidationUtils.REDIRECT_STATUS_CODES.size,
                   ),
                   enabled = enabled,
+                  modifier = Modifier.fillMaxHeight(),
                 ) {
                   Text(code.toString())
                 }
@@ -672,13 +676,14 @@ private fun FieldMappingItem(
 
           ImportTargetField.IS_ACTIVE, ImportTargetField.FORWARD_QUERY -> {
             val boolOpts = listOf("true" to "Enabled (true)", "false" to "Disabled (false)")
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
               boolOpts.forEachIndexed { idx, (valStr, lbl) ->
                 SegmentedButton(
                   selected = entry.constantValue.lowercase() == valStr,
                   onClick = { if (enabled) onConstantChange(valStr) },
                   shape = SegmentedButtonDefaults.itemShape(index = idx, count = boolOpts.size),
                   enabled = enabled,
+                  modifier = Modifier.fillMaxHeight(),
                 ) {
                   Text(lbl, textAlign = TextAlign.Center)
                 }

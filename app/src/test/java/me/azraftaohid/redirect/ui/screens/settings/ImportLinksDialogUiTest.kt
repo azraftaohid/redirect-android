@@ -10,11 +10,14 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.height
 import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
@@ -26,10 +29,12 @@ import me.azraftaohid.redirect.testing.FakeDocumentStore
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
 import me.azraftaohid.redirect.ui.theme.RedirectTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
@@ -147,6 +152,33 @@ class ImportLinksDialogUiTest {
     composeRule.onNodeWithTag("mapping_optional_toggle").performScrollTo().performClick()
     composeRule.waitForIdle()
     composeRule.assertActionableNodesLabeled()
+  }
+
+  @Test
+  fun conflictSegments_useShortLabels_andMatchHeights() {
+    setDialog(loadedCsvState())
+
+    composeRule.onNodeWithTag("import_mode_skip").performScrollTo().assertTextEquals("Skip")
+    composeRule.onNodeWithTag("import_mode_overwrite").assertTextEquals("Overwrite")
+    assertEqualHeights("import_mode_skip", "import_mode_overwrite")
+    composeRule.assertActionableNodesLabeled()
+  }
+
+  @Test
+  fun segmentedRows_keepEqualSegmentHeights_atLargeFontScale() {
+    RuntimeEnvironment.setFontScale(2f)
+    setDialog(loadedCsvState())
+
+    composeRule.onNodeWithTag("import_mode_skip").performScrollTo()
+    assertEqualHeights("import_mode_skip", "import_mode_overwrite")
+    composeRule.onNodeWithTag("import_csv_delimiter_auto").performScrollTo()
+    assertEqualHeights(*CsvDelimiterOption.entries.map { "import_csv_delimiter_${it.name.lowercase()}" }.toTypedArray())
+    composeRule.assertActionableNodesLabeled()
+  }
+
+  private fun assertEqualHeights(vararg tags: String) {
+    val heights = tags.map { composeRule.onNodeWithTag(it).getUnclippedBoundsInRoot().height }
+    assertTrue("segment heights differ: ${tags.zip(heights)}", heights.all { it == heights.first() })
   }
 
   @Test

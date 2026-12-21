@@ -9,7 +9,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -41,8 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +58,11 @@ import me.azraftaohid.redirect.domain.model.LinkRecord
 import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.platform.QrCodes
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
+
+// Save and Share sit side by side only while both single-line labels fit; otherwise they stack.
+internal const val QR_STACK_FONT_SCALE = 1.3f
+private val QrSideBySideMinWidth = 220.dp
+private val QrActionButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
 
 @Composable
 fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) {
@@ -160,6 +167,7 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
             modifier = buttonModifier
               .heightIn(min = 48.dp)
               .testTag("qr_save_png_button"),
+            contentPadding = QrActionButtonPadding,
           ) {
             Icon(
               imageVector = Icons.Filled.Download,
@@ -168,6 +176,7 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
             )
             Text(
               text = stringResource(R.string.qr_save_png),
+              maxLines = 1,
               modifier = Modifier.padding(start = 6.dp),
             )
           }
@@ -203,6 +212,7 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
             modifier = buttonModifier
               .heightIn(min = 48.dp)
               .testTag("qr_share_button"),
+            contentPadding = QrActionButtonPadding,
           ) {
             Icon(
               imageVector = Icons.Filled.Share,
@@ -211,25 +221,33 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
             )
             Text(
               text = stringResource(R.string.qr_share_image),
+              maxLines = 1,
               modifier = Modifier.padding(start = 6.dp),
             )
           }
         }
-        if (LocalConfiguration.current.fontScale >= 1.5f) {
-          Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            saveButton(Modifier.fillMaxWidth())
-            shareButton(Modifier.fillMaxWidth())
-          }
-        } else {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            saveButton(Modifier.weight(1f))
-            shareButton(Modifier.weight(1f))
+        val fontScale = LocalDensity.current.fontScale
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+          if (fontScale >= QR_STACK_FONT_SCALE || maxWidth < QrSideBySideMinWidth) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("qr_actions_stacked"),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              saveButton(Modifier.fillMaxWidth())
+              shareButton(Modifier.fillMaxWidth())
+            }
+          } else {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("qr_actions_row"),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              saveButton(Modifier.weight(1f))
+              shareButton(Modifier.weight(1f))
+            }
           }
         }
       }
