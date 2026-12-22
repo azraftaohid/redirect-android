@@ -13,7 +13,10 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import me.azraftaohid.redirect.domain.model.LinkRecord
+import me.azraftaohid.redirect.testing.LONG_SLUG
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
+import me.azraftaohid.redirect.testing.assertDisplaysSlug
+import me.azraftaohid.redirect.testing.assertWrapsWithoutOrphanedSlash
 import me.azraftaohid.redirect.testing.sampleLink
 import me.azraftaohid.redirect.ui.theme.RedirectTheme
 import org.junit.Assert.assertEquals
@@ -22,6 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -120,5 +124,19 @@ class LinkRowCardUiTest {
     composeRule.mainClock.advanceTimeBy(2_000)
     composeRule.waitForIdle()
     copy.assertContentDescriptionEquals("Copy short URL")
+  }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun longSlug_keepsTheSlashOnItsLine_andAnnouncesACleanSlug() {
+    setCard(sampleLink(slug = LONG_SLUG))
+    composeRule.onNodeWithTag("link_slug_$LONG_SLUG", useUnmergedTree = true)
+      .assertDisplaysSlug(LONG_SLUG)
+      .assertWrapsWithoutOrphanedSlash()
+    composeRule.assertActionableNodesLabeled()
+
+    composeRule.onNodeWithTag("link_card_$LONG_SLUG").performClick()
+    composeRule.waitForIdle()
+    assertEquals(1, statsClicks)
   }
 }

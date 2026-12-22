@@ -43,6 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,7 +92,7 @@ fun LinkRowCard(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(
-          text = "/${link.slug}",
+          text = formatDisplaySlug(link.slug),
           style = MaterialTheme.typography.titleMedium.copy(
             fontFamily = MonoFontFamily,
             fontWeight = FontWeight.SemiBold,
@@ -100,6 +102,7 @@ fun LinkRowCard(
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier
             .weight(1f)
+            .semantics { contentDescription = "/${link.slug}" }
             .testTag("link_slug_${link.slug}"),
         )
         IconButton(

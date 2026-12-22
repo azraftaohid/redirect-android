@@ -47,6 +47,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -109,12 +111,13 @@ fun QrCodeModal(link: LinkRecord, serverBaseUrl: String, onDismiss: () -> Unit) 
           style = MaterialTheme.typography.titleLarge,
         )
         Text(
-          text = "/${link.slug}",
+          text = formatDisplaySlug(link.slug),
           style = MaterialTheme.typography.bodyMedium.copy(
             fontFamily = MonoFontFamily,
             fontWeight = FontWeight.SemiBold,
           ),
           color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.semantics { contentDescription = "/${link.slug}" },
         )
       }
     },

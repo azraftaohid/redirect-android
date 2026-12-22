@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,8 +51,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,17 +66,24 @@ import me.azraftaohid.redirect.domain.model.DimensionRow
 import me.azraftaohid.redirect.domain.util.DateUtils
 import me.azraftaohid.redirect.domain.util.StatsUtils
 import me.azraftaohid.redirect.domain.util.ValidationUtils
+import me.azraftaohid.redirect.ui.components.COPIED_LABEL
 import me.azraftaohid.redirect.ui.components.CopyIcon
 import me.azraftaohid.redirect.ui.components.DailyChart
 import me.azraftaohid.redirect.ui.components.LinkFormSheet
 import me.azraftaohid.redirect.ui.components.QrCodeModal
 import me.azraftaohid.redirect.ui.components.StatusBadgesRow
+import me.azraftaohid.redirect.ui.components.formatDisplaySlug
 import me.azraftaohid.redirect.ui.components.rememberCopyConfirmation
 import me.azraftaohid.redirect.ui.components.shouldShowCopySnackbar
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
 private val STATS_PERIODS = listOf(7, 30, 90, 365)
+
+// Copy and Edit sit side by side only while both single-line labels fit; otherwise they stack.
+internal const val HEADER_STACK_FONT_SCALE = 1.3f
+private val HeaderSideBySideMinWidth = 220.dp
+private val HeaderActionButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,8 +105,8 @@ fun LinkStatsScreen(
       windowInsets = WindowInsets(0, 0, 0, 0),
       title = {
         Text(
-          text = uiState.stats?.link?.let { "/${it.slug}" } ?: stringResource(R.string.stats_title),
-          style = MaterialTheme.typography.titleLarge.copy(fontFamily = MonoFontFamily),
+          text = stringResource(R.string.stats_title),
+          style = MaterialTheme.typography.titleLarge,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -111,6 +123,17 @@ fun LinkStatsScreen(
         }
       },
       actions = {
+        if (uiState.stats != null) {
+          IconButton(
+            onClick = { viewModel.openQr() },
+            modifier = Modifier.testTag("stats_qr_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.QrCode2,
+              contentDescription = stringResource(R.string.links_action_qr),
+            )
+          }
+        }
         IconButton(
           onClick = { viewModel.refresh() },
           enabled = !uiState.isLoading,
@@ -219,42 +242,17 @@ fun LinkStatsScreen(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = "/${link.slug}",
-                style = MaterialTheme.typography.titleLarge.copy(
-                  fontFamily = MonoFontFamily,
-                  fontWeight = FontWeight.Bold,
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                  .weight(1f)
-                  .testTag("stats_header_slug"),
-              )
-              IconButton(
-                onClick = {
-                  val shortUrl = ValidationUtils.buildShortUrl(serverBaseUrl, link.slug)
-                  scope.launch {
-                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", shortUrl)))
-                    copyConfirmation.notifyCopied()
-                    if (showCopySnackbar) snackbarHostState.showSnackbar("Copied $shortUrl")
-                  }
-                },
-                modifier = Modifier
-                  .size(48.dp)
-                  .testTag("stats_copy_button"),
-              ) {
-                CopyIcon(
-                  copied = copyConfirmation.copied,
-                  contentDescription = stringResource(R.string.links_copy_short_url),
-                  modifier = Modifier.size(18.dp),
-                )
-              }
-            }
+            Text(
+              text = formatDisplaySlug(link.slug),
+              style = MaterialTheme.typography.titleLarge.copy(
+                fontFamily = MonoFontFamily,
+                fontWeight = FontWeight.SemiBold,
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = "/${link.slug}" }
+                .testTag("stats_header_slug"),
+            )
 
             StatusBadgesRow(
               isExpired = isExpired,
@@ -275,29 +273,65 @@ fun LinkStatsScreen(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            val copyButton: @Composable (Modifier) -> Unit = { buttonModifier ->
               OutlinedButton(
-                onClick = { viewModel.openQr() },
-                modifier = Modifier
-                  .weight(1f)
-                  .testTag("stats_qr_button"),
+                onClick = {
+                  val shortUrl = ValidationUtils.buildShortUrl(serverBaseUrl, link.slug)
+                  scope.launch {
+                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", shortUrl)))
+                    copyConfirmation.notifyCopied()
+                    if (showCopySnackbar) snackbarHostState.showSnackbar("Copied $shortUrl")
+                  }
+                },
+                modifier = buttonModifier
+                  .heightIn(min = 48.dp)
+                  .testTag("stats_copy_button"),
+                contentPadding = HeaderActionButtonPadding,
               ) {
-                Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                CopyIcon(
+                  copied = copyConfirmation.copied,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.links_action_qr))
+                Text(text = if (copyConfirmation.copied) COPIED_LABEL else "Copy", maxLines = 1)
               }
+            }
+            val editButton: @Composable (Modifier) -> Unit = { buttonModifier ->
               OutlinedButton(
                 onClick = { viewModel.openEdit() },
-                modifier = Modifier
-                  .weight(1f)
+                modifier = buttonModifier
+                  .heightIn(min = 48.dp)
                   .testTag("stats_edit_button"),
+                contentPadding = HeaderActionButtonPadding,
               ) {
                 Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.links_action_edit))
+                Text(text = stringResource(R.string.links_action_edit), maxLines = 1)
+              }
+            }
+            val fontScale = LocalDensity.current.fontScale
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+              if (fontScale >= HEADER_STACK_FONT_SCALE || maxWidth < HeaderSideBySideMinWidth) {
+                Column(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("stats_actions_stacked"),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  copyButton(Modifier.fillMaxWidth())
+                  editButton(Modifier.fillMaxWidth())
+                }
+              } else {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("stats_actions_row"),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  copyButton(Modifier.weight(1f))
+                  editButton(Modifier.weight(1f))
+                }
               }
             }
           }
