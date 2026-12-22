@@ -7,7 +7,7 @@ class RedirectApiException(val status: Int, val code: String, override val messa
 class AccessSessionExpiredException(
   val status: Int,
   override val message: String =
-    "Cloudflare Access intercepted the API response. Check your Zero Trust Service Token headers or reconnect.",
+    "Cloudflare Access intercepted the API response. Check your Zero Trust Service Token headers.",
 ) : Exception(message)
 
 /**

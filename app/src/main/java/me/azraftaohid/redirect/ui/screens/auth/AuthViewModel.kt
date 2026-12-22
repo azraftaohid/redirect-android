@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.azraftaohid.redirect.data.repository.RedirectRepository
+import me.azraftaohid.redirect.domain.model.AccessSessionExpiredException
 import me.azraftaohid.redirect.domain.model.SessionState
 
 sealed interface PingStatus {
@@ -25,6 +26,8 @@ data class AuthUiState(
   val baseUrl: String = "",
   val cfClientId: String = "",
   val zeroTrustExpanded: Boolean = false,
+  /** The latest connect attempt was intercepted by Cloudflare Access (or answered with HTML). */
+  val connectNeedsZeroTrust: Boolean = false,
   val kvHelpExpanded: Boolean = false,
   val isPinging: Boolean = false,
   val pingStatus: PingStatus? = null,
@@ -72,8 +75,12 @@ class AuthViewModel(private val repository: RedirectRepository) : ViewModel() {
   fun connect(apiToken: String, cfClientSecret: String) {
     if (connectJob?.isActive == true) return
     val state = _uiState.value
+    _uiState.update { it.copy(connectNeedsZeroTrust = false) }
     connectJob = viewModelScope.launch {
-      repository.connect(state.baseUrl, apiToken, state.cfClientId, cfClientSecret)
+      val result = repository.connect(state.baseUrl, apiToken, state.cfClientId, cfClientSecret)
+      if (result.exceptionOrNull() is AccessSessionExpiredException) {
+        _uiState.update { it.copy(connectNeedsZeroTrust = true) }
+      }
     }
   }
 
@@ -93,9 +100,5 @@ class AuthViewModel(private val repository: RedirectRepository) : ViewModel() {
         )
       }
     }
-  }
-
-  fun dismissAccessBanner() {
-    repository.dismissAccessBanner()
   }
 }

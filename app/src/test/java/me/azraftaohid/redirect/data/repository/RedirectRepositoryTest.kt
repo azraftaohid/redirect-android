@@ -12,8 +12,10 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.storage.CredentialStore
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
+import me.azraftaohid.redirect.domain.model.AccessSessionExpiredException
 import me.azraftaohid.redirect.domain.model.ImportConflictMode
 import me.azraftaohid.redirect.domain.model.ImportInterruptedException
 import me.azraftaohid.redirect.domain.model.ImportLinkInput
@@ -385,6 +387,68 @@ class RedirectRepositoryTest {
     assertFalse(repo.session.value.isAuthenticated)
     assertEquals("This device can't store credentials securely.", repo.session.value.authError)
     assertNull(store.stored)
+  }
+
+  private val accessRedirect =
+    Reply(302, "", "text/html", mapOf("Location" to "https://team.cloudflareaccess.com/login"))
+
+  private fun assertConnectIntercepted(reply: Reply, expectedMessage: String?) {
+    val (repo, store) = bootstrapWith(ServerConfig()) { reply }
+
+    val result = runBlocking { repo.connect("https://go.example.com", "tok-2", "", "") }
+
+    assertTrue(result.exceptionOrNull() is AccessSessionExpiredException)
+    val s = repo.session.value
+    assertFalse(s.isAuthenticated)
+    assertFalse(s.isConnecting)
+    assertEquals(expectedMessage, s.authError)
+    assertFalse("accessExpired belongs to authenticated sessions", s.accessExpired)
+    assertNull(store.stored)
+  }
+
+  @Test
+  fun connect_accessRedirect_setsOnlyAuthError() {
+    assertConnectIntercepted(accessRedirect, AccessSessionExpiredException(302).message)
+  }
+
+  @Test
+  fun connect_htmlBelow500_setsOnlyAuthError_withTheHtmlDiagnosis() {
+    listOf(200, 403, 404).forEach { code ->
+      assertConnectIntercepted(
+        Reply(code, "<html>login</html>", "text/html"),
+        RedirectApiClient.HTML_RESPONSE_MESSAGE,
+      )
+    }
+  }
+
+  @Test
+  fun connect_validationError_resetsAStaleAccessExpired() {
+    listOf("" to "tok-2", "https://go.example.com" to "").forEach { (url, token) ->
+      val (repo, _) = bootstrapWith(ServerConfig(baseUrl = "https://go.example.com")) { accessRedirect }
+      try {
+        runBlocking { repo.listLinks() }
+        fail("expected AccessSessionExpiredException")
+      } catch (_: AccessSessionExpiredException) {
+      }
+      assertTrue(repo.session.value.accessExpired)
+
+      assertTrue(runBlocking { repo.connect(url, token, "", "") }.isFailure)
+
+      assertNotNull(repo.session.value.authError)
+      assertFalse(repo.session.value.accessExpired)
+    }
+  }
+
+  @Test
+  fun pingForInitialToken_accessRedirect_leavesTheSessionUntouched() {
+    val (repo, _) = bootstrapWith(ServerConfig()) { accessRedirect }
+    val before = repo.session.value
+
+    val result = runBlocking { repo.pingForInitialToken("https://go.example.com", "", "") }
+
+    assertTrue(result.exceptionOrNull() is AccessSessionExpiredException)
+    assertFalse(repo.session.value.accessExpired)
+    assertEquals(before, repo.session.value)
   }
 
   @Test

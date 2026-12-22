@@ -12,8 +12,15 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -23,6 +30,9 @@ import androidx.compose.ui.unit.dp
 import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
+import me.azraftaohid.redirect.domain.model.AccessSessionExpiredException
+import me.azraftaohid.redirect.testing.FakeHttp
+import me.azraftaohid.redirect.testing.Reply
 import me.azraftaohid.redirect.testing.SnackbarTestHost
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
 import me.azraftaohid.redirect.testing.assertNoSnackbarOrToast
@@ -45,8 +55,8 @@ class AuthScreenUiTest {
   @get:Rule
   val composeRule = createComposeRule()
 
-  private fun setAuthScreen(): AuthViewModel {
-    val vm = AuthViewModel(RedirectRepository(FakeCredentialStore(), RedirectApiClient()))
+  private fun setAuthScreen(api: RedirectApiClient = RedirectApiClient()): AuthViewModel {
+    val vm = AuthViewModel(RedirectRepository(FakeCredentialStore(), api))
     composeRule.setContent {
       RedirectTheme {
         AuthScreen(viewModel = vm)
@@ -146,6 +156,53 @@ class AuthScreenUiTest {
     vm.onBaseUrlChange("go.example.com")
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("insecure_connection_warning").assertDoesNotExist()
+  }
+
+  private fun assertSingleBannerGuidesToZeroTrust(reply: Reply, expectedMessage: String) {
+    val vm = setAuthScreen(FakeHttp { reply }.apiClient())
+    vm.onBaseUrlChange("https://go.example.com")
+    composeRule.onNodeWithTag("auth_token_input").performTextInput("tok-1")
+    composeRule.onNodeWithTag("auth_connect_button").performScrollTo().performClick()
+    composeRule.waitUntil(5_000) {
+      composeRule.onAllNodesWithTag("auth_configure_zero_trust_button").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    composeRule.onAllNodesWithTag("auth_error_banner").assertCountEquals(1)
+    composeRule.onNodeWithTag("access_expired_banner").assertDoesNotExist()
+    composeRule.onAllNodesWithText("Cloudflare Access", substring = true).assertCountEquals(1)
+    composeRule.onNode(hasText(expectedMessage) and hasAnyAncestor(hasTestTag("auth_error_banner")))
+      .performScrollTo()
+      .assertIsDisplayed()
+    composeRule.onNodeWithTag("auth_cf_client_id_input").assertDoesNotExist()
+    composeRule.assertActionableNodesLabeled()
+
+    composeRule.onNode(hasText("Configure Zero Trust") and hasAnyAncestor(hasTestTag("auth_error_banner")))
+      .performScrollTo()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithTag("auth_cf_client_id_input").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("auth_cf_client_secret_input").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("auth_configure_zero_trust_button").assertDoesNotExist()
+    composeRule.onAllNodesWithTag("auth_error_banner").assertCountEquals(1)
+    composeRule.assertActionableNodesLabeled()
+  }
+
+  @Test
+  fun connect_accessRedirect_showsOneBannerWithZeroTrustAction() {
+    assertSingleBannerGuidesToZeroTrust(
+      Reply(302, "", "text/html", mapOf("Location" to "https://team.cloudflareaccess.com/login")),
+      AccessSessionExpiredException(302).message,
+    )
+  }
+
+  @Test
+  fun connect_htmlResponse_showsOneBannerWithTheHtmlDiagnosis() {
+    assertSingleBannerGuidesToZeroTrust(
+      Reply(200, "<html>login</html>", "text/html"),
+      RedirectApiClient.HTML_RESPONSE_MESSAGE,
+    )
   }
 
   @Test

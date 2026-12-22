@@ -6,6 +6,7 @@ import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.testing.FakeHttp
 import me.azraftaohid.redirect.testing.MainDispatcherRule
+import me.azraftaohid.redirect.testing.Reply
 import me.azraftaohid.redirect.testing.awaitCondition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -71,6 +72,46 @@ class AuthViewModelTest {
     assertFalse(repo.session.value.isAuthenticated)
     assertEquals("Bad token", repo.session.value.authError)
     assertEquals("https://go.example.com", vm.uiState.value.baseUrl)
+  }
+
+  /** A view model whose latest connect was intercepted by Cloudflare Access. */
+  private fun interceptedViewModel(): AuthViewModel {
+    http.handler = {
+      Reply(302, "", "text/html", mapOf("Location" to "https://team.cloudflareaccess.com/login"))
+    }
+    val vm = AuthViewModel(bootstrappedRepository())
+    vm.onBaseUrlChange("https://go.example.com")
+    assertFalse(vm.uiState.value.connectNeedsZeroTrust)
+    vm.connect(apiToken = "tok-1", cfClientSecret = "")
+    awaitCondition("the interception was not reported") { vm.uiState.value.connectNeedsZeroTrust }
+    return vm
+  }
+
+  /** Repeats [AuthViewModel.connect], which ignores calls until the previous job has fully completed. */
+  private fun AuthViewModel.connectUntilError(apiToken: String, expected: String) {
+    awaitCondition("sign-in did not fail with: $expected") {
+      val failed = session.value.authError == expected
+      if (!failed) connect(apiToken = apiToken, cfClientSecret = "")
+      failed
+    }
+  }
+
+  @Test
+  fun connect_accessInterception_needsZeroTrust_untilANonAccessError() {
+    val vm = interceptedViewModel()
+    assertFalse("the section is not expanded automatically", vm.uiState.value.zeroTrustExpanded)
+
+    http.handler = { FakeHttp.error(401, "unauthorized", "Bad token") }
+    vm.connectUntilError(apiToken = "wrong", expected = "Bad token")
+    assertFalse(vm.uiState.value.connectNeedsZeroTrust)
+  }
+
+  @Test
+  fun connect_accessInterception_needsZeroTrust_untilAValidationError() {
+    val vm = interceptedViewModel()
+
+    vm.connectUntilError(apiToken = "", expected = "API Token is required.")
+    assertFalse(vm.uiState.value.connectNeedsZeroTrust)
   }
 
   @Test

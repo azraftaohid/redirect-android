@@ -178,12 +178,12 @@ class RedirectRepository(
     val token = rawToken.trim()
     val urlErr = ValidationUtils.validateServerBaseUrl(normalizedUrl)
     if (urlErr != null) {
-      _session.update { it.copy(authError = urlErr) }
+      _session.update { it.copy(accessExpired = false, authError = urlErr) }
       return Result.failure(IllegalArgumentException(urlErr))
     }
     if (token.isEmpty()) {
       val msg = "API Token is required."
-      _session.update { it.copy(authError = msg) }
+      _session.update { it.copy(accessExpired = false, authError = msg) }
       return Result.failure(IllegalArgumentException(msg))
     }
 
@@ -195,14 +195,14 @@ class RedirectRepository(
       cfAccessClientSecret = cfClientSecret.trim(),
     )
 
-    _session.update { it.copy(isConnecting = true, authError = null) }
+    _session.update { it.copy(isConnecting = true, accessExpired = false, authError = null) }
     try {
       val verified = runSuspendCatching { api.verifyAuth(candidate) }
       val principal = verified.getOrElse { e ->
         _session.update {
           it.copy(
             isConnecting = false,
-            accessExpired = e is AccessSessionExpiredException,
+            accessExpired = false,
             authError = e.message ?: "Failed to connect to server.",
           )
         }
@@ -216,7 +216,7 @@ class RedirectRepository(
           try {
             credentials.save(candidate)
           } catch (e: CredentialSaveException) {
-            _session.update { it.copy(isConnecting = false, authError = e.message) }
+            _session.update { it.copy(isConnecting = false, accessExpired = false, authError = e.message) }
             return@withLock Result.failure(e)
           }
           if (_pendingImport.value?.baseUrl != candidate.baseUrl) _pendingImport.value = null
@@ -243,8 +243,6 @@ class RedirectRepository(
     val urlErr = ValidationUtils.validateServerBaseUrl(normalizedUrl)
     if (urlErr != null) return Result.failure(IllegalArgumentException(urlErr))
     return runSuspendCatching { api.bootstrapInitialTokenPing(normalizedUrl, cfClientId, cfClientSecret) }
-      .onSuccess { _session.update { it.copy(accessExpired = false) } }
-      .onFailure { e -> if (e is AccessSessionExpiredException) _session.update { it.copy(accessExpired = true) } }
   }
 
   /**

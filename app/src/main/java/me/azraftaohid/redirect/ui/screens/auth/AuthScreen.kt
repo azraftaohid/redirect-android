@@ -69,7 +69,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.util.ValidationUtils
-import me.azraftaohid.redirect.ui.components.AccessExpiredBanner
 import me.azraftaohid.redirect.ui.components.AppLogoMark
 import me.azraftaohid.redirect.ui.components.CopyIcon
 import me.azraftaohid.redirect.ui.components.bringIntoViewOnFocus
@@ -154,13 +153,6 @@ fun AuthScreen(
         )
       }
 
-      if (session.accessExpired) {
-        AccessExpiredBanner(
-          onReconnect = viewModel::expandZeroTrust,
-          onDismiss = viewModel::dismissAccessBanner,
-        )
-      }
-
       Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -177,14 +169,29 @@ fun AuthScreen(
               color = semantic.dangerBg,
               border = BorderStroke(1.dp, semantic.dangerBorder),
               shape = MaterialTheme.shapes.small,
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("auth_error_banner"),
             ) {
-              Text(
-                text = authError,
-                style = MaterialTheme.typography.bodySmall,
-                color = semantic.dangerText,
-                modifier = Modifier.padding(10.dp),
-              )
+              Column {
+                Text(
+                  text = authError,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = semantic.dangerText,
+                  modifier = Modifier.padding(10.dp),
+                )
+                if (form.connectNeedsZeroTrust && !form.zeroTrustExpanded) {
+                  TextButton(
+                    onClick = viewModel::expandZeroTrust,
+                    modifier = Modifier
+                      .align(Alignment.End)
+                      .heightIn(min = 48.dp)
+                      .testTag("auth_configure_zero_trust_button"),
+                  ) {
+                    Text("Configure Zero Trust", color = semantic.dangerText)
+                  }
+                }
+              }
             }
           }
 
