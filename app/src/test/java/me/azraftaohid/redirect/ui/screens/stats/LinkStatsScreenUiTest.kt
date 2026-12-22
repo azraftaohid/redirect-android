@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import kotlinx.coroutines.runBlocking
 import me.azraftaohid.redirect.data.repository.RedirectRepository
@@ -17,9 +18,15 @@ import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.domain.util.DateUtils
 import me.azraftaohid.redirect.testing.FakeHttp
 import me.azraftaohid.redirect.testing.Reply
+import me.azraftaohid.redirect.testing.SnackbarTestHost
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
+import me.azraftaohid.redirect.testing.assertNoSnackbarOrToast
+import me.azraftaohid.redirect.testing.assertSnackbarWithoutToast
+import me.azraftaohid.redirect.testing.primaryClip
 import me.azraftaohid.redirect.testing.sampleLinkJson
+import me.azraftaohid.redirect.ui.components.shouldShowCopySnackbar
 import me.azraftaohid.redirect.ui.theme.RedirectTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,19 +57,23 @@ class LinkStatsScreenUiTest {
     }
   }
 
-  private fun setStats() {
+  private fun setStats(copySnackbars: Boolean = shouldShowCopySnackbar()) {
+    val snackbars = SnackbarHostState()
     val config = ServerConfig(baseUrl = "https://go.example.com", apiToken = "tok-1", tokenSetAtMillis = 1L)
     val repo = RedirectRepository(FakeCredentialStore(config), http.apiClient())
     runBlocking { repo.ensureBootstrapped() }
     val vm = LinkStatsViewModel("id-abc", repo)
     composeRule.setContent {
       RedirectTheme {
-        LinkStatsScreen(
-          viewModel = vm,
-          serverBaseUrl = "https://go.example.com",
-          snackbarHostState = SnackbarHostState(),
-          onBack = {},
-        )
+        SnackbarTestHost(snackbars) {
+          LinkStatsScreen(
+            viewModel = vm,
+            serverBaseUrl = "https://go.example.com",
+            snackbarHostState = snackbars,
+            showCopySnackbar = copySnackbars,
+            onBack = {},
+          )
+        }
       }
     }
     composeRule.waitUntil(5_000) {
@@ -132,5 +143,27 @@ class LinkStatsScreenUiTest {
     composeRule.onNodeWithText("0 clicks").assertDoesNotExist()
     composeRule.onNodeWithText("1 click").assertDoesNotExist()
     composeRule.assertActionableNodesLabeled()
+  }
+
+  private fun copyShortUrl() {
+    composeRule.onNodeWithTag("stats_copy_button").assertContentDescriptionEquals("Copy short URL").performClick()
+    composeRule.waitForIdle()
+    assertEquals("https://go.example.com/abc", primaryClip().getItemAt(0).text.toString())
+    composeRule.onNodeWithTag("stats_copy_button").assertContentDescriptionEquals("Copied")
+    composeRule.assertActionableNodesLabeled()
+  }
+
+  @Test
+  fun copy_onAndroid13Plus_confirmsOnlyInPlace() {
+    setStats()
+    copyShortUrl()
+    composeRule.assertNoSnackbarOrToast()
+  }
+
+  @Test
+  fun copy_beforeAndroid13_alsoShowsASnackbar() {
+    setStats(copySnackbars = true)
+    copyShortUrl()
+    composeRule.assertSnackbarWithoutToast("Copied https://go.example.com/abc")
   }
 }

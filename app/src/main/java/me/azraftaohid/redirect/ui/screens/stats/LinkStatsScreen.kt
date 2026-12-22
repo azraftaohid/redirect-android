@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
@@ -62,10 +61,13 @@ import me.azraftaohid.redirect.domain.model.DimensionRow
 import me.azraftaohid.redirect.domain.util.DateUtils
 import me.azraftaohid.redirect.domain.util.StatsUtils
 import me.azraftaohid.redirect.domain.util.ValidationUtils
+import me.azraftaohid.redirect.ui.components.CopyIcon
 import me.azraftaohid.redirect.ui.components.DailyChart
 import me.azraftaohid.redirect.ui.components.LinkFormSheet
 import me.azraftaohid.redirect.ui.components.QrCodeModal
 import me.azraftaohid.redirect.ui.components.StatusBadgesRow
+import me.azraftaohid.redirect.ui.components.rememberCopyConfirmation
+import me.azraftaohid.redirect.ui.components.shouldShowCopySnackbar
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
@@ -79,6 +81,7 @@ fun LinkStatsScreen(
   snackbarHostState: SnackbarHostState,
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
+  showCopySnackbar: Boolean = shouldShowCopySnackbar(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val clipboard = LocalClipboard.current
@@ -206,6 +209,7 @@ fun LinkStatsScreen(
     ) {
       // Link header card
       item(key = "header") {
+        val copyConfirmation = rememberCopyConfirmation()
         Card(
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -236,15 +240,16 @@ fun LinkStatsScreen(
                   val shortUrl = ValidationUtils.buildShortUrl(serverBaseUrl, link.slug)
                   scope.launch {
                     clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", shortUrl)))
-                    snackbarHostState.showSnackbar("Copied $shortUrl")
+                    copyConfirmation.notifyCopied()
+                    if (showCopySnackbar) snackbarHostState.showSnackbar("Copied $shortUrl")
                   }
                 },
                 modifier = Modifier
                   .size(48.dp)
                   .testTag("stats_copy_button"),
               ) {
-                Icon(
-                  imageVector = Icons.Filled.ContentCopy,
+                CopyIcon(
+                  copied = copyConfirmation.copied,
                   contentDescription = stringResource(R.string.links_copy_short_url),
                   modifier = Modifier.size(18.dp),
                 )

@@ -23,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
@@ -64,10 +63,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.util.ValidationUtils
+import me.azraftaohid.redirect.ui.components.COPIED_LABEL
+import me.azraftaohid.redirect.ui.components.CopyIcon
 import me.azraftaohid.redirect.ui.components.bringIntoViewOnFocus
 import me.azraftaohid.redirect.ui.components.focusBringIntoViewAnchor
 import me.azraftaohid.redirect.ui.components.focusBringIntoViewport
+import me.azraftaohid.redirect.ui.components.rememberCopyConfirmation
 import me.azraftaohid.redirect.ui.components.rememberFocusBringIntoViewState
+import me.azraftaohid.redirect.ui.components.shouldShowCopySnackbar
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
@@ -84,6 +87,7 @@ fun ShareScreen(
   snackbarHostState: SnackbarHostState,
   onNavigateToStats: (String) -> Unit,
   modifier: Modifier = Modifier,
+  showCopySnackbar: Boolean = shouldShowCopySnackbar(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val clipboard = LocalClipboard.current
@@ -101,7 +105,7 @@ fun ShareScreen(
       when (event) {
         is ShareEvent.CreatedAndCopied -> {
           clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", event.shortUrl)))
-          snackbarHostState.showSnackbar("Copied ${event.shortUrl}")
+          if (showCopySnackbar) snackbarHostState.showSnackbar("Copied ${event.shortUrl}")
         }
       }
     }
@@ -131,6 +135,7 @@ fun ShareScreen(
     val created = uiState.createdLink
     if (created != null) {
       val shortUrl = ValidationUtils.buildShortUrl(serverBaseUrl, created.slug)
+      val copyConfirmation = rememberCopyConfirmation()
       Card(
         modifier = Modifier
           .fillMaxWidth()
@@ -187,7 +192,8 @@ fun ShareScreen(
               onClick = {
                 scope.launch {
                   clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", shortUrl)))
-                  snackbarHostState.showSnackbar("Copied $shortUrl")
+                  copyConfirmation.notifyCopied()
+                  if (showCopySnackbar) snackbarHostState.showSnackbar("Copied $shortUrl")
                 }
               },
               modifier = Modifier
@@ -195,9 +201,9 @@ fun ShareScreen(
                 .heightIn(min = 48.dp)
                 .testTag("share_copy_ready_button"),
             ) {
-              Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+              CopyIcon(copyConfirmation.copied, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
-              Text(stringResource(R.string.share_copy_link))
+              Text(if (copyConfirmation.copied) COPIED_LABEL else stringResource(R.string.share_copy_link))
             }
             OutlinedButton(
               onClick = {
@@ -299,6 +305,7 @@ fun ShareScreen(
 
         uiState.existingMatch?.let { existing ->
           val existingShortUrl = ValidationUtils.buildShortUrl(serverBaseUrl, existing.slug)
+          val copyConfirmation = rememberCopyConfirmation()
           Surface(
             color = semantic.warningBg,
             border = BorderStroke(1.dp, semantic.warningBorder),
@@ -334,12 +341,15 @@ fun ShareScreen(
                   onClick = {
                     scope.launch {
                       clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", existingShortUrl)))
-                      snackbarHostState.showSnackbar("Copied $existingShortUrl")
+                      copyConfirmation.notifyCopied()
+                      if (showCopySnackbar) snackbarHostState.showSnackbar("Copied $existingShortUrl")
                     }
                   },
-                  modifier = Modifier.testTag("share_existing_copy_button"),
+                  modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("share_existing_copy_button"),
                 ) {
-                  Text("Copy", color = semantic.warningText)
+                  Text(if (copyConfirmation.copied) COPIED_LABEL else "Copy", color = semantic.warningText)
                 }
                 TextButton(
                   onClick = { onNavigateToStats(existing.id) },

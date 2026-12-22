@@ -1,6 +1,5 @@
 package me.azraftaohid.redirect.ui.screens.settings
 
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -27,7 +26,6 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
@@ -68,7 +66,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -79,8 +76,12 @@ import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.domain.util.DateUtils
 import me.azraftaohid.redirect.platform.sensitiveClipData
+import me.azraftaohid.redirect.ui.components.COPIED_LABEL
+import me.azraftaohid.redirect.ui.components.CopyIcon
 import me.azraftaohid.redirect.ui.components.StatusPill
 import me.azraftaohid.redirect.ui.components.maskSecretSemantics
+import me.azraftaohid.redirect.ui.components.rememberCopyConfirmation
+import me.azraftaohid.redirect.ui.components.shouldShowCopySnackbar
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
@@ -91,13 +92,13 @@ fun SettingsScreen(
   session: SessionState,
   snackbarHostState: SnackbarHostState,
   modifier: Modifier = Modifier,
+  showCopySnackbar: Boolean = shouldShowCopySnackbar(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val importState by importViewModel.uiState.collectAsStateWithLifecycle()
   val resumePrompt by importViewModel.resumePrompt.collectAsStateWithLifecycle()
   val clipboard = LocalClipboard.current
   val scope = rememberCoroutineScope()
-  val context = LocalContext.current
   val semantic = LocalSemanticColors.current
 
   var revealStoredToken by remember { mutableStateOf(false) }
@@ -243,6 +244,7 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 val rawTok = session.config.apiToken
+                val copyConfirmation = rememberCopyConfirmation()
                 val masked = if (rawTok.length <= 8) "••••••••" else "${rawTok.take(4)}••••••••${rawTok.takeLast(4)}"
                 Text(
                   text = if (revealStoredToken) rawTok else masked,
@@ -261,13 +263,16 @@ fun SettingsScreen(
                 }
                 IconButton(
                   onClick = {
-                    scope.launch { clipboard.setClipEntry(ClipEntry(sensitiveClipData("API token", rawTok))) }
-                    Toast.makeText(context, "Token copied", Toast.LENGTH_SHORT).show()
+                    scope.launch {
+                      clipboard.setClipEntry(ClipEntry(sensitiveClipData("API token", rawTok)))
+                      copyConfirmation.notifyCopied()
+                      if (showCopySnackbar) snackbarHostState.showSnackbar("Token copied")
+                    }
                   },
                   modifier = Modifier.testTag("settings_copy_stored_token"),
                 ) {
-                  Icon(
-                    imageVector = Icons.Filled.ContentCopy,
+                  CopyIcon(
+                    copied = copyConfirmation.copied,
                     contentDescription = "Copy token",
                     modifier = Modifier.size(18.dp),
                   )
@@ -677,6 +682,7 @@ fun SettingsScreen(
   }
 
   uiState.revealedToken?.let { revealed ->
+    val copyConfirmation = rememberCopyConfirmation()
     AlertDialog(
       onDismissRequest = { viewModel.dismissRevealedToken() },
       title = { Text(revealed.title) },
@@ -706,14 +712,18 @@ fun SettingsScreen(
       confirmButton = {
         Button(
           onClick = {
-            scope.launch { clipboard.setClipEntry(ClipEntry(sensitiveClipData("API token", revealed.token))) }
-            Toast.makeText(context, "Token copied", Toast.LENGTH_SHORT).show()
+            scope.launch {
+              clipboard.setClipEntry(ClipEntry(sensitiveClipData("API token", revealed.token)))
+              copyConfirmation.notifyCopied()
+            }
           },
-          modifier = Modifier.testTag("copy_revealed_token_button"),
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("copy_revealed_token_button"),
         ) {
-          Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+          CopyIcon(copyConfirmation.copied, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(6.dp))
-          Text("Copy Token")
+          Text(if (copyConfirmation.copied) COPIED_LABEL else "Copy Token")
         }
       },
       dismissButton = {

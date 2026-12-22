@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -105,5 +106,19 @@ class LinkRowCardUiTest {
     composeRule.onNodeWithTag("link_card_imported-xxal").performClick()
     composeRule.waitForIdle()
     assertEquals(1, statsClicks)
+  }
+
+  @Test
+  fun copyButton_confirmsInPlace_thenReverts() {
+    setCard()
+    val copy = composeRule.onNodeWithTag("copy_slug_imported-xxal")
+    copy.assertContentDescriptionEquals("Copy short URL").performClick()
+    composeRule.waitForIdle()
+    copy.assertContentDescriptionEquals("Copied")
+    composeRule.assertActionableNodesLabeled()
+
+    composeRule.mainClock.advanceTimeBy(2_000)
+    composeRule.waitForIdle()
+    copy.assertContentDescriptionEquals("Copy short URL")
   }
 }

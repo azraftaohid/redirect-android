@@ -1,7 +1,6 @@
 package me.azraftaohid.redirect.ui.screens.settings
 
 import android.content.ClipData
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -33,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +39,9 @@ import kotlinx.coroutines.launch
 import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.model.ImportLinksResponse
 import me.azraftaohid.redirect.domain.model.ImportRowResult
+import me.azraftaohid.redirect.ui.components.COPIED_LABEL
+import me.azraftaohid.redirect.ui.components.CopyIcon
+import me.azraftaohid.redirect.ui.components.rememberCopyConfirmation
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
@@ -54,7 +54,6 @@ fun ImportResultsSection(
   remainingRetryCount: Int = 0,
   onRetryFailedRows: (() -> Unit)? = null,
 ) {
-  val context = LocalContext.current
   val clipboard = LocalClipboard.current
   val scope = rememberCoroutineScope()
   val semantic = LocalSemanticColors.current
@@ -239,19 +238,22 @@ fun ImportResultsSection(
               style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
             )
           }
+          val copyConfirmation = rememberCopyConfirmation()
           val allSkipped = (existingSlugs + dupBatchSlugs + fallbackSkipped).distinct()
           OutlinedButton(
             onClick = {
               scope.launch {
                 clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Skipped slugs", allSkipped.joinToString(", "))))
+                copyConfirmation.notifyCopied()
               }
-              Toast.makeText(context, "Skipped slugs copied", Toast.LENGTH_SHORT).show()
             },
-            modifier = Modifier.testTag("import_copy_skipped_slugs"),
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("import_copy_skipped_slugs"),
           ) {
-            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+            CopyIcon(copyConfirmation.copied, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.import_copy_slugs))
+            Text(if (copyConfirmation.copied) COPIED_LABEL else stringResource(R.string.import_copy_slugs))
           }
         }
       }

@@ -3,6 +3,7 @@ package me.azraftaohid.redirect.ui.screens.auth
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -10,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -21,10 +23,16 @@ import androidx.compose.ui.unit.dp
 import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
 import me.azraftaohid.redirect.data.storage.FakeCredentialStore
+import me.azraftaohid.redirect.testing.SnackbarTestHost
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
+import me.azraftaohid.redirect.testing.assertNoSnackbarOrToast
 import me.azraftaohid.redirect.testing.assertSecretMasked
+import me.azraftaohid.redirect.testing.assertSnackbarWithoutToast
+import me.azraftaohid.redirect.testing.primaryClip
+import me.azraftaohid.redirect.ui.components.shouldShowCopySnackbar
 import me.azraftaohid.redirect.ui.theme.RedirectTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -167,5 +175,36 @@ class AuthScreenUiTest {
 
     composeRule.onNodeWithTag("auth_cf_client_id_input").assertIsDisplayed()
     composeRule.onNodeWithTag("auth_connect_button").assertIsDisplayed()
+  }
+
+  private fun copyWranglerCommand(copySnackbars: Boolean) {
+    val vm = AuthViewModel(RedirectRepository(FakeCredentialStore(), RedirectApiClient()))
+    val snackbars = SnackbarHostState()
+    composeRule.setContent {
+      RedirectTheme {
+        SnackbarTestHost(snackbars) {
+          AuthScreen(viewModel = vm, snackbarHostState = snackbars, showCopySnackbar = copySnackbars)
+        }
+      }
+    }
+    composeRule.onNodeWithTag("auth_kv_help_toggle").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("auth_copy_wrangler_button").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    assertTrue(primaryClip().getItemAt(0).text.contains("wrangler kv key get initial_token"))
+    composeRule.onNodeWithTag("auth_copy_wrangler_button").assertContentDescriptionEquals("Copied")
+    composeRule.assertActionableNodesLabeled()
+  }
+
+  @Test
+  fun wranglerCopy_onAndroid13Plus_confirmsOnlyInPlace() {
+    copyWranglerCommand(copySnackbars = shouldShowCopySnackbar())
+    composeRule.assertNoSnackbarOrToast()
+  }
+
+  @Test
+  fun wranglerCopy_beforeAndroid13_alsoShowsASnackbar() {
+    copyWranglerCommand(copySnackbars = true)
+    composeRule.assertSnackbarWithoutToast("Wrangler command copied")
   }
 }

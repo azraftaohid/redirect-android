@@ -74,6 +74,7 @@ import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.ui.components.LinkFormSheet
 import me.azraftaohid.redirect.ui.components.LinkRowCard
 import me.azraftaohid.redirect.ui.components.QrCodeModal
+import me.azraftaohid.redirect.ui.components.shouldShowCopySnackbar
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
@@ -86,6 +87,7 @@ fun DashboardScreen(
   onNavigateToStats: (String) -> Unit,
   modifier: Modifier = Modifier,
   isVisible: Boolean = true,
+  showCopySnackbar: Boolean = shouldShowCopySnackbar(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val clipboard = LocalClipboard.current
@@ -107,6 +109,7 @@ fun DashboardScreen(
       when (event) {
         is DashboardEvent.LinkShortenedAndCopied -> {
           clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", event.shortUrl)))
+          // Shown on every API level: the system clipboard preview has no QR action.
           val res = snackbarHostState.showSnackbar(
             message = "Copied ${event.shortUrl}",
             actionLabel = "QR",
@@ -476,7 +479,7 @@ fun DashboardScreen(
               val shortUrl = ValidationUtils.buildShortUrl(serverBaseUrl, link.slug)
               scope.launch {
                 clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Short link", shortUrl)))
-                snackbarHostState.showSnackbar("Copied $shortUrl")
+                if (showCopySnackbar) snackbarHostState.showSnackbar("Copied $shortUrl")
               }
             },
             onToggleActive = { next -> viewModel.toggleLinkActive(link, next) },

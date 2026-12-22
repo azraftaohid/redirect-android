@@ -1,7 +1,6 @@
 package me.azraftaohid.redirect.ui.screens.auth
 
 import android.content.ClipData
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +23,6 @@ import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
@@ -43,12 +41,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -56,7 +56,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
@@ -72,11 +71,14 @@ import me.azraftaohid.redirect.R
 import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.ui.components.AccessExpiredBanner
 import me.azraftaohid.redirect.ui.components.AppLogoMark
+import me.azraftaohid.redirect.ui.components.CopyIcon
 import me.azraftaohid.redirect.ui.components.bringIntoViewOnFocus
 import me.azraftaohid.redirect.ui.components.focusBringIntoViewAnchor
 import me.azraftaohid.redirect.ui.components.focusBringIntoViewport
 import me.azraftaohid.redirect.ui.components.maskSecretSemantics
+import me.azraftaohid.redirect.ui.components.rememberCopyConfirmation
 import me.azraftaohid.redirect.ui.components.rememberFocusBringIntoViewState
+import me.azraftaohid.redirect.ui.components.shouldShowCopySnackbar
 import me.azraftaohid.redirect.ui.theme.LocalSemanticColors
 import me.azraftaohid.redirect.ui.theme.MonoFontFamily
 
@@ -91,11 +93,16 @@ private enum class AuthFocusField {
 }
 
 @Composable
-fun AuthScreen(viewModel: AuthViewModel, modifier: Modifier = Modifier) {
-  val context = LocalContext.current
+fun AuthScreen(
+  viewModel: AuthViewModel,
+  modifier: Modifier = Modifier,
+  snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+  showCopySnackbar: Boolean = shouldShowCopySnackbar(),
+) {
   val clipboard = LocalClipboard.current
   val scope = rememberCoroutineScope()
   val semantic = LocalSemanticColors.current
+  val wranglerCopy = rememberCopyConfirmation()
   val session by viewModel.session.collectAsStateWithLifecycle()
   val form by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -406,15 +413,16 @@ fun AuthScreen(viewModel: AuthViewModel, modifier: Modifier = Modifier) {
                     onClick = {
                       scope.launch {
                         clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Wrangler command", WRANGLER_KV_CMD)))
+                        wranglerCopy.notifyCopied()
+                        if (showCopySnackbar) snackbarHostState.showSnackbar("Wrangler command copied")
                       }
-                      Toast.makeText(context, "Wrangler command copied", Toast.LENGTH_SHORT).show()
                     },
                     modifier = Modifier
                       .size(48.dp)
                       .testTag("auth_copy_wrangler_button"),
                   ) {
-                    Icon(
-                      imageVector = Icons.Filled.ContentCopy,
+                    CopyIcon(
+                      copied = wranglerCopy.copied,
                       contentDescription = stringResource(R.string.auth_copy_wrangler_cmd),
                       modifier = Modifier.size(18.dp),
                     )

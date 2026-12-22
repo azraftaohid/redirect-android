@@ -1,10 +1,10 @@
 package me.azraftaohid.redirect.ui.screens.settings
 
 import android.content.ClipDescription
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -15,7 +15,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
-import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
@@ -29,8 +28,13 @@ import me.azraftaohid.redirect.domain.model.SessionState
 import me.azraftaohid.redirect.testing.FakeDocumentStore
 import me.azraftaohid.redirect.testing.FakeHttp
 import me.azraftaohid.redirect.testing.Reply
+import me.azraftaohid.redirect.testing.SnackbarTestHost
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
+import me.azraftaohid.redirect.testing.assertNoSnackbarOrToast
 import me.azraftaohid.redirect.testing.assertSecretMasked
+import me.azraftaohid.redirect.testing.assertSnackbarWithoutToast
+import me.azraftaohid.redirect.testing.primaryClip
+import me.azraftaohid.redirect.ui.components.shouldShowCopySnackbar
 import me.azraftaohid.redirect.ui.theme.RedirectTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -75,17 +79,25 @@ class SettingsScreenUiTest {
     return repo
   }
 
-  private fun setSettings(repo: RedirectRepository, session: SessionState = repo.session.value): SettingsViewModel {
+  private fun setSettings(
+    repo: RedirectRepository,
+    session: SessionState = repo.session.value,
+    copySnackbars: Boolean = shouldShowCopySnackbar(),
+  ): SettingsViewModel {
+    val snackbars = SnackbarHostState()
     val vm = SettingsViewModel(repo, FakeDocumentStore())
     val importVm = ImportViewModel(repo, FakeDocumentStore())
     composeRule.setContent {
       RedirectTheme {
-        SettingsScreen(
-          viewModel = vm,
-          importViewModel = importVm,
-          session = session,
-          snackbarHostState = SnackbarHostState(),
-        )
+        SnackbarTestHost(snackbars) {
+          SettingsScreen(
+            viewModel = vm,
+            importViewModel = importVm,
+            session = session,
+            snackbarHostState = snackbars,
+            showCopySnackbar = copySnackbars,
+          )
+        }
       }
     }
     composeRule.waitForIdle()
@@ -94,10 +106,6 @@ class SettingsScreenUiTest {
 
   private fun awaitTag(tag: String) =
     composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
-
-  private fun primaryClip() = ApplicationProvider.getApplicationContext<Context>()
-    .getSystemService(ClipboardManager::class.java)
-    .primaryClip!!
 
   private fun assertSensitiveClip(expected: String) {
     val clip = primaryClip()
@@ -143,24 +151,42 @@ class SettingsScreenUiTest {
     composeRule.onNodeWithText(storedToken).assertDoesNotExist()
   }
 
-  @Test
-  fun storedTokenCopy_isMarkedSensitive() {
-    setSettings(signedInRepository())
-    composeRule.onNodeWithTag("settings_copy_stored_token").performClick()
+  private fun copyStoredToken() {
+    composeRule.onNodeWithTag("settings_copy_stored_token").assertContentDescriptionEquals("Copy token").performClick()
     composeRule.waitForIdle()
     assertSensitiveClip(storedToken)
+    composeRule.onNodeWithTag("settings_copy_stored_token").assertContentDescriptionEquals("Copied")
+    composeRule.assertActionableNodesLabeled()
   }
 
   @Test
-  fun revealedTokenCopy_isMarkedSensitive_andTheDialogIsLabeled() {
-    val vm = setSettings(signedInRepository())
+  fun storedTokenCopy_onAndroid13Plus_isSensitiveAndConfirmsOnlyInPlace() {
+    setSettings(signedInRepository())
+    copyStoredToken()
+    composeRule.assertNoSnackbarOrToast()
+  }
+
+  @Test
+  fun storedTokenCopy_beforeAndroid13_alsoShowsASnackbar() {
+    setSettings(signedInRepository(), copySnackbars = true)
+    copyStoredToken()
+    composeRule.assertSnackbarWithoutToast("Token copied")
+  }
+
+  @Test
+  fun revealedTokenCopy_isSensitive_andConfirmsInsideTheDialogOnEveryVersion() {
+    // Even where copies normally show a snackbar: it would sit behind the dialog.
+    val vm = setSettings(signedInRepository(), copySnackbars = true)
     vm.createToken("Pixel", null)
     awaitTag("copy_revealed_token_button")
     composeRule.assertActionableNodesLabeled()
 
-    composeRule.onNodeWithTag("copy_revealed_token_button").performClick()
+    composeRule.onNodeWithTag("copy_revealed_token_button").assertTextEquals("Copy Token").performClick()
     composeRule.waitForIdle()
     assertSensitiveClip("tok-revealed-secret")
+    composeRule.onNodeWithTag("copy_revealed_token_button").assertTextEquals("Copied")
+    composeRule.assertActionableNodesLabeled()
+    composeRule.assertNoSnackbarOrToast()
   }
 
   @Test

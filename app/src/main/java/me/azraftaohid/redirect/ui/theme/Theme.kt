@@ -31,6 +31,8 @@ data class SemanticColors(
   val neutralBg: Color,
   val neutralText: Color,
   val neutralBorder: Color,
+  /** [Color.Unspecified] means the snackbar has no border. */
+  val snackbarBorder: Color,
 )
 
 private val LightSemanticColors = SemanticColors(
@@ -46,6 +48,7 @@ private val LightSemanticColors = SemanticColors(
   neutralBg = Zinc100,
   neutralText = Zinc600,
   neutralBorder = Zinc200,
+  snackbarBorder = Color.Unspecified,
 )
 
 private val DarkSemanticColors = SemanticColors(
@@ -61,6 +64,7 @@ private val DarkSemanticColors = SemanticColors(
   neutralBg = Zinc800,
   neutralText = Zinc400,
   neutralBorder = Zinc700,
+  snackbarBorder = Zinc700,
 )
 
 val LocalSemanticColors = staticCompositionLocalOf { LightSemanticColors }
@@ -82,6 +86,9 @@ private val LightColorScheme = lightColorScheme(
   onSurface = Zinc900,
   surfaceVariant = Zinc100,
   onSurfaceVariant = Zinc600,
+  inverseSurface = Zinc900,
+  inverseOnSurface = Zinc50,
+  inversePrimary = Zinc300,
   surfaceContainerLowest = PureWhite,
   surfaceContainerLow = Zinc50,
   surfaceContainer = Zinc100,
@@ -112,6 +119,9 @@ private val DarkColorScheme = darkColorScheme(
   onSurface = Zinc50,
   surfaceVariant = Zinc800,
   onSurfaceVariant = Zinc400,
+  inverseSurface = Zinc800,
+  inverseOnSurface = Zinc50,
+  inversePrimary = Zinc300,
   surfaceContainerLowest = Zinc950,
   surfaceContainerLow = Zinc900,
   surfaceContainer = Zinc800,

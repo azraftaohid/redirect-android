@@ -1,7 +1,5 @@
 package me.azraftaohid.redirect.ui.screens.share
 
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -12,13 +10,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
-import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import me.azraftaohid.redirect.data.network.RedirectApiClient
 import me.azraftaohid.redirect.data.repository.RedirectRepository
@@ -26,8 +24,14 @@ import me.azraftaohid.redirect.data.storage.FakeCredentialStore
 import me.azraftaohid.redirect.domain.model.ServerConfig
 import me.azraftaohid.redirect.testing.FakeHttp
 import me.azraftaohid.redirect.testing.Reply
+import me.azraftaohid.redirect.testing.SnackbarTestHost
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
+import me.azraftaohid.redirect.testing.assertNoSnackbarOrToast
+import me.azraftaohid.redirect.testing.assertSnackbarWithoutToast
+import me.azraftaohid.redirect.testing.clipboardManager
+import me.azraftaohid.redirect.testing.primaryClip
 import me.azraftaohid.redirect.testing.sampleLinkJson
+import me.azraftaohid.redirect.ui.components.shouldShowCopySnackbar
 import me.azraftaohid.redirect.ui.theme.RedirectTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -58,15 +62,20 @@ class ShareScreenUiTest {
     return repo
   }
 
-  private fun setShareScreen(vm: ShareViewModel) {
+  private val snackbars = SnackbarHostState()
+
+  private fun setShareScreen(vm: ShareViewModel, copySnackbars: Boolean = shouldShowCopySnackbar()) {
     composeRule.setContent {
       RedirectTheme {
-        ShareScreen(
-          viewModel = vm,
-          serverBaseUrl = "https://go.example.com",
-          snackbarHostState = SnackbarHostState(),
-          onNavigateToStats = {},
-        )
+        SnackbarTestHost(snackbars) {
+          ShareScreen(
+            viewModel = vm,
+            serverBaseUrl = "https://go.example.com",
+            snackbarHostState = snackbars,
+            showCopySnackbar = copySnackbars,
+            onNavigateToStats = {},
+          )
+        }
       }
     }
     composeRule.waitForIdle()
@@ -86,24 +95,94 @@ class ShareScreenUiTest {
     composeRule.assertActionableNodesLabeled()
   }
 
-  @Test
-  fun copyReadyLink_putsAPlainShortLinkOnTheClipboard() {
-    val vm = ShareViewModel(signedInRepository())
-    setShareScreen(vm)
+  private fun assertPlainClip(expected: String) {
+    val clip = primaryClip()
+    assertEquals(expected, clip.getItemAt(0).text.toString())
+    assertNull("short links are not sensitive", clip.description.extras)
+  }
+
+  private fun shortenArticle(vm: ShareViewModel) {
     vm.onUrlChange("https://example.com/article")
     vm.shorten()
     composeRule.waitUntil(5_000) {
       composeRule.onAllNodesWithTag("share_ready_card").fetchSemanticsNodes().isNotEmpty()
     }
+    composeRule.waitUntil(5_000) { clipboardManager().hasPrimaryClip() }
+    assertPlainClip("https://go.example.com/abc")
+  }
 
-    val clipboard = ApplicationProvider.getApplicationContext<Context>().getSystemService(ClipboardManager::class.java)
-    clipboard.clearPrimaryClip()
-    composeRule.onNodeWithTag("share_copy_ready_button").performClick()
+  private fun copyReadyLink() {
+    clipboardManager().clearPrimaryClip()
+    composeRule.onNodeWithTag("share_copy_ready_button").assertTextEquals("Copy Link").performClick()
     composeRule.waitForIdle()
+    assertPlainClip("https://go.example.com/abc")
+    composeRule.onNodeWithTag("share_copy_ready_button").assertTextEquals("Copied")
+    composeRule.assertActionableNodesLabeled()
+  }
 
-    val clip = clipboard.primaryClip!!
-    assertEquals("https://go.example.com/abc", clip.getItemAt(0).text.toString())
-    assertNull("short links are not sensitive", clip.description.extras)
+  @Test
+  fun readyLink_onAndroid13Plus_isCopiedWithoutASnackbar() {
+    val vm = ShareViewModel(signedInRepository())
+    setShareScreen(vm)
+    shortenArticle(vm)
+    composeRule.assertNoSnackbarOrToast()
+
+    copyReadyLink()
+    composeRule.assertNoSnackbarOrToast()
+    composeRule.mainClock.advanceTimeBy(2_000)
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("share_copy_ready_button").assertTextEquals("Copy Link")
+  }
+
+  @Test
+  fun readyLink_beforeAndroid13_showsASnackbarForEachCopy() {
+    val vm = ShareViewModel(signedInRepository())
+    setShareScreen(vm, copySnackbars = true)
+    shortenArticle(vm)
+    composeRule.assertSnackbarWithoutToast("Copied https://go.example.com/abc")
+
+    composeRule.runOnIdle { snackbars.currentSnackbarData?.dismiss() }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("app_snackbar").assertDoesNotExist()
+    copyReadyLink()
+    composeRule.assertSnackbarWithoutToast("Copied https://go.example.com/abc")
+  }
+
+  private fun copyExistingMatch(copySnackbars: Boolean) {
+    http.handler = { rec ->
+      if (rec.path == FakeHttp.LINKS) {
+        Reply(
+          200,
+          """{"data":[${sampleLinkJson("dup")}],"pagination":{"total":1,"limit":1,"offset":0,"hasMore":false}}""",
+        )
+      } else {
+        FakeHttp.principal()
+      }
+    }
+    val vm = ShareViewModel(signedInRepository())
+    setShareScreen(vm, copySnackbars)
+    vm.onUrlChange("https://example.com/article")
+    vm.checkDuplicateIfNeeded()
+    composeRule.waitUntil(5_000) {
+      composeRule.onAllNodesWithTag("share_existing_copy_button").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeRule.onNodeWithTag("share_existing_copy_button").assertTextEquals("Copy").performClick()
+    composeRule.waitForIdle()
+    assertPlainClip("https://go.example.com/dup")
+    composeRule.onNodeWithTag("share_existing_copy_button").assertTextEquals("Copied")
+    composeRule.assertActionableNodesLabeled()
+  }
+
+  @Test
+  fun existingMatchCopy_onAndroid13Plus_confirmsOnlyInPlace() {
+    copyExistingMatch(copySnackbars = shouldShowCopySnackbar())
+    composeRule.assertNoSnackbarOrToast()
+  }
+
+  @Test
+  fun existingMatchCopy_beforeAndroid13_alsoShowsASnackbar() {
+    copyExistingMatch(copySnackbars = true)
+    composeRule.assertSnackbarWithoutToast("Copied https://go.example.com/dup")
   }
 
   @Test

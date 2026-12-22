@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
@@ -70,6 +69,7 @@ fun LinkRowCard(
   val semantic = LocalSemanticColors.current
   val isExpired = remember(link.expiresAt) { DateUtils.isLinkExpired(link.expiresAt) }
   var menuExpanded by remember { mutableStateOf(false) }
+  val copyConfirmation = rememberCopyConfirmation()
 
   Card(
     onClick = onViewStats,
@@ -103,13 +103,16 @@ fun LinkRowCard(
             .testTag("link_slug_${link.slug}"),
         )
         IconButton(
-          onClick = onCopyShortUrl,
+          onClick = {
+            onCopyShortUrl()
+            copyConfirmation.notifyCopied()
+          },
           modifier = Modifier
             .size(48.dp)
             .testTag("copy_slug_${link.slug}"),
         ) {
-          Icon(
-            imageVector = Icons.Filled.ContentCopy,
+          CopyIcon(
+            copied = copyConfirmation.copied,
             contentDescription = stringResource(R.string.links_copy_short_url),
             modifier = Modifier.size(18.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,

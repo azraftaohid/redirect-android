@@ -27,6 +27,8 @@ import me.azraftaohid.redirect.domain.model.ImportRowResult
 import me.azraftaohid.redirect.domain.model.ImportSummary
 import me.azraftaohid.redirect.testing.FakeDocumentStore
 import me.azraftaohid.redirect.testing.assertActionableNodesLabeled
+import me.azraftaohid.redirect.testing.assertNoToast
+import me.azraftaohid.redirect.testing.primaryClip
 import me.azraftaohid.redirect.ui.theme.RedirectTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -274,6 +276,23 @@ class ImportLinksDialogUiTest {
     composeRule.onNodeWithTag("import_interrupted_attempt_slugs").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithText("Already Imported (30)").assertIsDisplayed()
     composeRule.onNodeWithText("…and 5 more", substring = true).assertIsDisplayed()
+  }
+
+  @Test
+  fun skippedSlugsCopy_confirmsOnTheButton() {
+    val report = ImportLinksResponse(
+      summary = ImportSummary(total = 2, skipped = 2),
+      results = listOf(skippedRow(0, "slug_exists"), skippedRow(1, "duplicate_in_batch")),
+    )
+    setDialog(ImportDialogState(isOpen = true, fileName = "links.csv", result = report))
+
+    val copy = composeRule.onNodeWithTag("import_copy_skipped_slugs")
+    copy.performScrollTo().assertTextEquals("Copy Slugs").performClick()
+    composeRule.waitForIdle()
+    assertEquals("s0, s1", primaryClip().getItemAt(0).text.toString())
+    copy.assertTextEquals("Copied")
+    composeRule.assertActionableNodesLabeled()
+    assertNoToast()
   }
 
   private fun awaitImportIdle(vm: ImportViewModel) {

@@ -28,7 +28,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -65,6 +64,7 @@ import me.azraftaohid.redirect.domain.util.ValidationUtils
 import me.azraftaohid.redirect.ui.components.AccessExpiredBanner
 import me.azraftaohid.redirect.ui.components.AppBrandHeader
 import me.azraftaohid.redirect.ui.components.KvGraceWarningBanner
+import me.azraftaohid.redirect.ui.components.RedirectSnackbarHost
 import me.azraftaohid.redirect.ui.screens.auth.AuthScreen
 import me.azraftaohid.redirect.ui.screens.auth.AuthViewModel
 import me.azraftaohid.redirect.ui.screens.dashboard.DashboardScreen
@@ -138,9 +138,14 @@ private fun SessionContent(
       CircularProgressIndicator()
     }
   } else if (!session.isAuthenticated) {
-    Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
+    val snackbarHostState = remember { SnackbarHostState() }
+    Scaffold(
+      modifier = modifier.fillMaxSize(),
+      snackbarHost = { RedirectSnackbarHost(hostState = snackbarHostState) },
+    ) { innerPadding ->
       AuthScreen(
         viewModel = viewModel<AuthViewModel>(factory = viewModelFactory),
+        snackbarHostState = snackbarHostState,
         modifier = Modifier
           .padding(innerPadding)
           .consumeWindowInsets(innerPadding),
@@ -191,7 +196,7 @@ private fun SessionContent(
 
       Scaffold(
         modifier = Modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = { RedirectSnackbarHost(hostState = snackbarHostState) },
         topBar = {
           if (!isOnStats) {
             TopAppBar(
